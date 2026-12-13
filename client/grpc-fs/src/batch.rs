@@ -80,8 +80,8 @@ const KNOWN_MAX: usize = 200_000;
 
 #[derive(Clone, Debug)]
 pub struct BatchCfg {
-    /// List a directory instead of sending a lookup when this many lookups of names in it went to the server within one TTL
-    /// (`BLOOM_LIST_AFTER`, 2 by default; 0 = never): see `bat_lookup`
+    /// List a directory instead of sending a lookup when this many lookups of names in it went to the server within one TTL, the
+    /// earlier ones having found their name (`BLOOM_LIST_AFTER`, 2 by default; 0 = never): see `bat_lookup`
     pub list_after: u32,
     pub reserve: u32,
     pub max_ops: usize,
@@ -509,7 +509,7 @@ pub(crate) struct BState {
     pub stats: BatchStats,
 }
 /// A directory listed because its names were being looked up one by one (see `bat_lookup`): its entries, when, and at which flush
-/// generation. `ents` is None for a directory that did not fit in one ReadDir page: it is not listed again while this is fresh.
+/// generation. `ents` is None for a directory that did not fit in one ReadDir page (see `DirLists::too_big`).
 pub(crate) struct DirList {
     at: Instant,
     gen: u64,
@@ -518,14 +518,28 @@ pub(crate) struct DirList {
 #[derive(Default)]
 pub(crate) struct DirLists {
     by_dir: HashMap<u64, DirList>,
-    /// lookups of names of a directory sent to the server: (start of the window, count)
-    misses: HashMap<u64, (Instant, u32)>,
+    /// lookups of names of a directory the server answered with an entry: (start of the window, count). An absent name never counts:
+    /// a listing could not have answered it.
+    found: HashMap<u64, (Instant, u32)>,
+    /// directories that did not fit in one ReadDir page, and when that was seen: not listed again for `LIST_PAUSE`. Neither a flush,
+    /// nor `bat_drop_retained`, nor the expiry of the listing clears this.
+    too_big: HashMap<u64, Instant>,
+    /// the last listing of each directory: (when it was taken, lookups it answered). Survives the end of the listing (flush, direct
+    /// mutation, expiry): a listing that answered fewer than `LIST_MIN_HITS` lookups stops the directory being listed for `LIST_PAUSE`.
+    last: HashMap<u64, (Instant, u32)>,
     entries: usize,
 }
 /// Entries a lookup listing may take: one ReadDir page. A bigger directory is not listed for lookups.
 const LIST_PAGE: u32 = 1000;
 /// Entries of all the lookup listings held at once (each lives one TTL)
 const LISTS_MAX_ENTRIES: usize = 200_000;
+/// Directories `DirLists::found`, `too_big` and `last` remember each (cleared whole beyond that)
+const LISTS_MAX_DIRS: usize = 100_000;
+/// How long a directory too big for one page, or whose names change faster than a listing pays (`LIST_MIN_HITS`), is not listed
+const LIST_PAUSE: Duration = Duration::from_secs(30);
+/// Lookups a listing must answer before it ends to be worth taking again within `LIST_PAUSE`. Renames or deletes in one directory
+/// drop each listing (`bat_drop_retained`) before it answers anything: listing again would cost one ReadDir page per operation.
+const LIST_MIN_HITS: u32 = 2;
 
 pub(crate) struct Batcher {
     pub lists: Mutex<DirLists>,
@@ -2159,7 +2173,9 @@ impl Core {
 
     // ---------------------------------------------------------------- reads
     /// Lookup with the Batch overlay. A directory whose names are looked up one by one (`list_after` lookups sent to the server within one
-    /// TTL, as `tar`, a build or `cat` of many files do) is listed instead, with one ReadDir page: for the rest of the TTL, a name the
+    /// TTL, the earlier ones having found their name, as `tar`, a build or `cat` of many files do) is listed instead, with one ReadDir
+    /// page, unless it was too big for one page or its last listing answered fewer than `LIST_MIN_HITS` lookups, both within
+    /// `LIST_PAUSE` (renames or deletes in one directory: see `bat_list_wanted`): for the rest of the TTL, a name the
     /// listing holds is answered from it, with the kernel timeouts cut to what is left of the TTL, so another mount's change is not seen
     /// later than with a server lookup. A name the listing lacks still asks the server (an absent name is never assumed), this mount's
     /// queued changes come first (the overlay), any flush or direct mutation drops the listings, and a file this mount wrote through the
@@ -2251,6 +2267,9 @@ impl Core {
                 }
                 other => other?,
             };
+            if listing {
+                self.bat_list_found(parent, ttl);
+            }
             g.know(parent, name, e.ino);
             g.ref_inc(e.ino);
             e.attr_ttl_ms = self.bat.cfg.ttl_ms as u32;
@@ -2285,7 +2304,7 @@ impl Core {
     /// `name` from a lookup listing of `parent` taken at flush generation `gen` less than `ttl` ago, with what is left of the TTL. Not for
     /// a file this mount wrote through the block store: the listing may predate the size it published.
     fn bat_list_hit(&self, parent: u64, name: &str, gen: u64, ttl: Duration) -> Option<(pb::DirEntry, Duration)> {
-        let l = self.bat.lists.lock().unpoison();
+        let mut l = self.bat.lists.lock().unpoison();
         let d = l.by_dir.get(&parent)?;
         let age = d.at.elapsed();
         if d.gen != gen || age >= ttl {
@@ -2295,33 +2314,69 @@ impl Core {
         if self.blk_touched(e.ino) {
             return None;
         }
-        Some((e.clone(), ttl - age))
+        let e = e.clone();
+        if let Some(last) = l.last.get_mut(&parent) {
+            last.1 = last.1.saturating_add(1);
+        }
+        Some((e, ttl - age))
     }
-    /// One more lookup of a name of `parent` is about to go to the server: true when the directory should be listed instead (the
-    /// `list_after`-th such lookup within one TTL, and no listing of it at this flush generation is still fresh).
-    fn bat_list_wanted(&self, parent: u64, gen: u64, ttl: Duration) -> bool {
+    /// The server found a name of `parent` (a lookup `bat_list_hit` could not answer): one more toward `list_after`, within one TTL.
+    /// Counted once the answer is known: a lookup of an absent name (the new name of a rename, a create's check) is no sign that a
+    /// listing would answer the next ones.
+    fn bat_list_found(&self, parent: u64, ttl: Duration) {
         let mut l = self.bat.lists.lock().unpoison();
+        if l.found.len() > LISTS_MAX_DIRS {
+            l.found.clear();
+        }
+        let now = Instant::now();
+        let m = l.found.entry(parent).or_insert((now, 0));
+        if m.0.elapsed() >= ttl {
+            *m = (now, 0);
+        }
+        m.1 = m.1.saturating_add(1);
+    }
+    /// One more lookup of a name of `parent` is about to go to the server: true when the directory should be listed instead. That is
+    /// the `list_after`-th lookup within one TTL whose `list_after - 1` predecessors found their name (`bat_list_found`): whether this
+    /// one would find its name is not known before it is sent, so it takes the place of the `list_after`-th found name, and with the
+    /// default 2 the second name of a directory is still answered from a listing. Never while a listing of it at this flush generation
+    /// is fresh, while it is marked too big for one page, or while its last listing, taken less than `LIST_PAUSE` ago, answered fewer
+    /// than `LIST_MIN_HITS` lookups (its names change faster than a listing pays, as renames or deletes one by one do).
+    fn bat_list_wanted(&self, parent: u64, gen: u64, ttl: Duration) -> bool {
+        let l = self.bat.lists.lock().unpoison();
         if l.by_dir
             .get(&parent)
             .is_some_and(|d| d.gen == gen && d.at.elapsed() < ttl)
         {
             return false;
         }
-        if l.misses.len() > 100_000 {
-            l.misses.clear();
+        if l.too_big.get(&parent).is_some_and(|t| t.elapsed() < LIST_PAUSE) {
+            return false;
         }
-        let now = Instant::now();
-        let m = l.misses.entry(parent).or_insert((now, 0));
-        if m.0.elapsed() >= ttl {
-            *m = (now, 0);
+        if l.last
+            .get(&parent)
+            .is_some_and(|&(at, hits)| hits < LIST_MIN_HITS && at.elapsed() < LIST_PAUSE)
+        {
+            return false;
         }
-        m.1 += 1;
-        m.1 >= self.bat.cfg.list_after
+        let found = l.found.get(&parent).filter(|m| m.0.elapsed() < ttl).map_or(0, |m| m.1);
+        found.saturating_add(1) >= self.bat.cfg.list_after
     }
-    /// Keeps the lookup listing of `parent` (None: it did not fit in one page). Listings older than one TTL are dropped first.
+    /// Keeps the lookup listing of `parent` (None: it did not fit in one page, and is marked too big). Listings older than one TTL are
+    /// dropped first.
     fn bat_list_store(&self, parent: u64, gen: u64, ttl: Duration, page: Option<Vec<pb::DirEntry>>) {
         {
             let mut l = self.bat.lists.lock().unpoison();
+            let now = Instant::now();
+            if l.too_big.len() > LISTS_MAX_DIRS {
+                l.too_big.clear();
+            }
+            if l.last.len() > LISTS_MAX_DIRS {
+                l.last.clear();
+            }
+            if page.is_none() {
+                l.too_big.insert(parent, now);
+            }
+            l.last.insert(parent, (now, 0));
             l.by_dir.retain(|_, d| d.at.elapsed() < ttl);
             let n = page.as_ref().map_or(0, Vec::len);
             l.entries = l
@@ -2335,20 +2390,13 @@ impl Core {
                 l.entries = n;
             }
             let ents = page.map(|v| v.into_iter().map(|e| (e.name.clone(), e)).collect());
-            l.by_dir.insert(
-                parent,
-                DirList {
-                    at: Instant::now(),
-                    gen,
-                    ents,
-                },
-            );
-            l.misses.remove(&parent);
+            l.by_dir.insert(parent, DirList { at: now, gen, ents });
+            l.found.remove(&parent);
         }
         self.bst().stats.lookup_lists += 1;
     }
     pub(crate) fn bat_drop_retained(&self) {
-        self.bat.lists.lock().unpoison().by_dir.clear();
+        self.bat.lists.lock().unpoison().by_dir.clear(); // not `too_big` nor `last`: see bat_list_wanted
         let mut g = self.bst();
         if g.queue.is_empty() && !g.flushing {
             g.ents.clear();
