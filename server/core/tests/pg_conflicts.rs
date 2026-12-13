@@ -1109,6 +1109,85 @@ async fn data_writes_interleaved_with_the_quota_index_scan_commit_at_once() {
     a.drop_schema().await.unwrap();
 }
 
+/// The range check is exact (no hash): the range must hold exactly the (key, version) pairs the read returned. Scanned rows are validated by
+/// the range check alone (not as point reads), so a version-only change of one row, made behind the store's back, isolates it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_range_check_compares_exact_keys_and_versions() {
+    use bloom_fs_store::ScanLimit;
+    let Some(dsn) = test_dsn() else { return };
+    let (schema, mut a, _v) = setup(&dsn, "rex").await;
+    let mut b = open(&dsn, &schema).await;
+    let (r, _) = txn!(b, {
+        for n in ["a", "b", "c"] {
+            b.store_record(&dent(7, n, 70)).await?;
+        }
+        Ok::<(), BloomFsError>(())
+    });
+    r.unwrap();
+    let (s, e) = dir_range(7);
+    let bump =
+        |name: &'static str| format!("UPDATE \"{schema}\".\"dirent\" SET ver = ver + 1 WHERE k1 = 7 AND k2 = '{name}'");
+    // 1. one scanned row changes version (same keys, same count): the commit fails
+    a.begin().await.unwrap();
+    assert_eq!(
+        a.scan_raw_records::<Dirent>(&s, &e, ScanLimit::Count(100))
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(b.client().execute(&bump("b"), &[]).await.unwrap(), 1);
+    a.store_record(&dent(6, "elsewhere-1", 71)).await.unwrap();
+    let err = a
+        .commit()
+        .await
+        .expect_err("a scanned row changed version: the commit must fail");
+    assert!(err.is_retryable(), "{err}");
+    a.rollback().await.ok();
+    // 2. the same read with nothing changed since: the commit succeeds
+    a.begin().await.unwrap();
+    assert_eq!(
+        a.scan_raw_records::<Dirent>(&s, &e, ScanLimit::Count(100))
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    a.store_record(&dent(6, "elsewhere-2", 72)).await.unwrap();
+    a.commit().await.expect("an unchanged range commits");
+    // 3. a read cut by its limit (a, b) is checked up to its last key: a change past it commits, a change inside it fails
+    a.begin().await.unwrap();
+    assert_eq!(
+        a.scan_raw_records::<Dirent>(&s, &e, ScanLimit::Count(2))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(b.client().execute(&bump("c"), &[]).await.unwrap(), 1);
+    a.store_record(&dent(6, "elsewhere-3", 73)).await.unwrap();
+    a.commit()
+        .await
+        .expect("a change past the last key read is outside the range read");
+    a.begin().await.unwrap();
+    assert_eq!(
+        a.scan_raw_records::<Dirent>(&s, &e, ScanLimit::Count(2))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(b.client().execute(&bump("a"), &[]).await.unwrap(), 1);
+    a.store_record(&dent(6, "elsewhere-4", 74)).await.unwrap();
+    let err = a
+        .commit()
+        .await
+        .expect_err("a change inside the range read must fail the commit");
+    assert!(err.is_retryable(), "{err}");
+    a.rollback().await.ok();
+    a.drop_schema().await.unwrap();
+}
+
 /// (d) another transaction deletes one row of the range and inserts another (both at version 0): the count and the sum of versions are unchanged, the range is not.
 #[tokio::test(flavor = "current_thread")]
 async fn a_delete_plus_an_insert_in_a_scanned_range_is_a_conflict_even_when_count_and_versions_match() {

@@ -23,7 +23,6 @@
 ## Known defects and open items
 - **Second-mount visibility lag with a parallel build (open, not data loss).** In one run of a Rust build with 4 parallel jobs, a second mount of the same branch could not stat `.rmeta` files that the first mount wrote 80+ s earlier; after unmounting the first mount, all 4,905 files were there with the right sizes. Not reproduced with 2 jobs (2 runs). Whether the ENOENT came from the server or from the client's negative cache was not established.
 - **Only forward record scans can be serializable.** The store re-checks at commit the ranges of serializable forward scans only: it refuses a serializable reverse scan or a serializable index scan with an error (`UnsupportedRead`) instead of running it unchecked. Snapshot reads, in either direction, are never re-checked: no write decision may depend on one. Bloom itself uses forward serializable scans, and snapshot index reads only for directory times and the quota.
-- A range check compares the row count and the sum of 64-bit hashes of (key, version): a concurrent change that keeps both equal (a hash collision) would go unnoticed.
 - A blind write of a key a transaction never read (not by key, not in a range it scanned) is last-writer-wins by design.
 - The `spiller` (`BLOOMD_SPILLER=1`, off by default) is compiled in but unmeasured.
 - The compose demo (`compose.yaml`) runs plaintext gRPC with one shared static token: a local demo, not a deployment.

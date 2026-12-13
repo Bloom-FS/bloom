@@ -552,13 +552,13 @@ struct Tx {
     own_cnt: i64,
     own_bytes: i64,
 }
-/// A serializable range read: what it returned (key, version, row hash: see [`row_hash_sql`]) and, when a limit cut it, the last key (the range actually read ends there).
+/// A serializable range read: what it returned (key, version of each row) and, when a limit cut it, the last key (the range actually read ends there).
 struct ScanRec {
     rt: String,
     start: RawScanStartKey,
     end: RawScanEndKey,
     ncols: usize,
-    rows: Vec<(Vec<ElementOwned>, i64, i64)>,
+    rows: Vec<(Vec<ElementOwned>, i64)>,
     last: Option<Vec<ElementOwned>>,
 }
 struct ReadRec {
@@ -575,12 +575,6 @@ enum Guard {
 }
 fn overlay_key(rt: &str, pk: &[ElementOwned]) -> String {
     format!("{rt}\u{1}{pk:?}")
-}
-/// The per-row fingerprint of a range read: a 64-bit hash of the row's key and version (`alias` = the table alias, empty for none). A range is re-validated by its row count and the
-/// SUM of these hashes, so a delete and an insert in the range (or two updates) that leave the count and the sum of versions unchanged are still a change.
-fn row_hash_sql(alias: &str, ncols: usize) -> String {
-    let cols: Vec<String> = (0..ncols).map(|i| format!("{alias}k{i}")).collect();
-    format!("hashtextextended(ROW({})::text, {alias}ver)", cols.join(","))
 }
 /// Order of two key elements as PostgreSQL orders the key columns (bigint; text COLLATE "C" = bytes; bytea; boolean); `None` for anything else.
 fn cmp_element(a: &ElementOwned, b: &ElementOwned) -> Option<std::cmp::Ordering> {
@@ -956,16 +950,18 @@ impl Inner {
         };
         format!("{}|{}|{prefix}", self.vol.schema, sc.rt)
     }
-    /// Re-runs a serializable range read and requires the rows it returned to be unchanged: same count and same sum of per-row hashes of (key, version) ([`row_hash_sql`]), leaving
-    /// out on BOTH sides the keys this transaction wrote itself, whenever it wrote them (a key it read is compare-and-set, a key it saw absent is a plain insert, and a transaction never
-    /// conflicts with its own writes). A read cut by a limit is re-checked only up to its last key (the range actually read).
+    /// Re-runs a serializable range read and requires the range to hold EXACTLY the rows it returned, at the versions it returned: the same row count, and every row
+    /// of the range matching one returned (key, version) pair. Keys are unique, so this is set equality: any insert, delete or update in the range fails the commit
+    /// (an exact comparison, no hash: nothing can collide). The keys this transaction wrote itself are left out on BOTH sides, whenever it wrote them (a key it read is
+    /// compare-and-set, a key it saw absent is a plain insert, and a transaction never conflicts with its own writes). A read cut by a limit is re-checked only up to its
+    /// last key (the range actually read).
     async fn scan_validation(&self, sc: &ScanRec, own: &[Vec<ElementOwned>]) -> Result<Write, RecordError> {
         // a key written several times is listed once
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let own: Vec<Vec<ElementOwned>> = own.iter().filter(|k| seen.insert(format!("{k:?}"))).cloned().collect();
         let own = own.as_slice();
         let mut params: Params = Vec::new();
-        let mut wh = Self::scan_where(&sc.start, &sc.end, &mut params, sc.ncols)?;
+        let wh = Self::scan_where(&sc.start, &sc.end, &mut params, sc.ncols)?;
         let mut conds: Vec<String> = Vec::new();
         if let Some(last) = &sc.last {
             let cols: Vec<String> = (0..last.len()).map(|i| format!("t.k{i}")).collect();
@@ -987,19 +983,40 @@ impl Inner {
                 ons.join(" AND ").replace("e.", "w.")
             ));
         }
-        // the baseline: count and sum of row hashes (summed exactly: PostgreSQL's sum(bigint) is numeric, never overflows; passed as text)
-        let (mut count, mut sumhash) = (0i64, 0i128);
-        for (k, _, h) in &sc.rows {
-            if !own_set.contains(&format!("{k:?}")) {
-                count += 1;
-                sumhash += i128::from(*h);
-            }
-        }
-        params.push(Box::new(count));
-        params.push(Box::new(sumhash.to_string()));
+        // the rows the read returned, minus the keys this transaction wrote: the range must hold exactly these (key, version) pairs
+        let expect: Vec<&(Vec<ElementOwned>, i64)> = sc
+            .rows
+            .iter()
+            .filter(|(k, _)| !own_set.contains(&format!("{k:?}")))
+            .collect();
+        let join = if expect.is_empty() {
+            String::new()
+        } else {
+            let keys: Vec<Vec<ElementOwned>> = expect.iter().map(|(k, _)| k.clone()).collect();
+            let (frag, names, ons, arrays) = Self::key_arrays(&keys, params.len())?;
+            params.extend(arrays);
+            params.push(Box::new(expect.iter().map(|(_, v)| *v).collect::<Vec<i64>>()));
+            let vpos = params.len();
+            // the expected pairs are columns o.ok0.., o.over (not k0.., which the bare scan_where fragment names on t)
+            let names: Vec<String> = names
+                .iter()
+                .map(|c| format!("o{c}"))
+                .chain(std::iter::once("over".to_string()))
+                .collect();
+            let ons: Vec<String> = ons
+                .iter()
+                .map(|o| o.replace("e.k", "o.ok"))
+                .chain(std::iter::once("t.ver = o.over".to_string()))
+                .collect();
+            format!(
+                " LEFT JOIN unnest({}, ${vpos}::bigint[]) AS o({}) ON {}",
+                frag.join(", "),
+                names.join(", "),
+                ons.join(" AND ")
+            )
+        };
+        params.push(Box::new(expect.len() as i64));
         let m = params.len();
-        // the scan_where fragment names the columns bare (k0..): alias the table `t` so the anti-join can refer to it
-        wh = wh.replace(" WHERE ", " WHERE ");
         let extra = if conds.is_empty() {
             String::new()
         } else if wh.is_empty() {
@@ -1007,12 +1024,15 @@ impl Inner {
         } else {
             format!(" AND {}", conds.join(" AND "))
         };
+        // count(*) = rows in the range now; count(o.over) = those that match an expected (key, version): both equal to the expected count = the same set
+        let matched = if expect.is_empty() {
+            String::new()
+        } else {
+            format!(" AND count(o.over) = ${m}::bigint")
+        };
         let sql = format!(
-            "SELECT {}.bloom_require(count(*) = ${}::bigint AND COALESCE(sum({}), 0) = (${}::text)::numeric) FROM {} t{wh}{extra}",
-            format!("\"{}\"", self.vol.schema),
-            m - 1,
-            row_hash_sql("t.", sc.ncols),
-            m,
+            "SELECT \"{}\".bloom_require(count(*) = ${m}::bigint{matched}) FROM {} t{join}{wh}{extra}",
+            self.vol.schema,
             self.tbl(&sc.rt)
         );
         Ok(Write {
@@ -1425,7 +1445,7 @@ impl Inner {
         limit: ScanLimit,
         ncols: usize,
         rows: &[T],
-        vers: Vec<(i64, i64)>,
+        vers: Vec<i64>,
     ) -> Result<(), RecordError> {
         let refs: Vec<&T> = rows.iter().collect();
         self.note_scan_refs::<T>(rt, start, end, limit, ncols, &refs, vers)
@@ -1439,19 +1459,19 @@ impl Inner {
         limit: ScanLimit,
         ncols: usize,
         rows: &[&T],
-        vers: Vec<(i64, i64)>,
+        vers: Vec<i64>,
     ) -> Result<(), RecordError> {
-        let mut keyed: Vec<(Vec<ElementOwned>, i64, i64)> = Vec::with_capacity(rows.len());
-        for (r, (v, h)) in rows.iter().zip(vers) {
-            keyed.push((r.get_primary_key()?, v, h));
+        let mut keyed: Vec<(Vec<ElementOwned>, i64)> = Vec::with_capacity(rows.len());
+        for (r, v) in rows.iter().zip(vers) {
+            keyed.push((r.get_primary_key()?, v));
         }
         let last = if matches!(limit, ScanLimit::Count(n) if keyed.len() >= n) {
-            keyed.last().map(|(k, _, _)| k.clone())
+            keyed.last().map(|(k, _)| k.clone())
         } else {
             None
         };
         let mut t = self.tx.lock_unpoisoned();
-        for (k, v, _) in &keyed {
+        for (k, v) in &keyed {
             t.reads.entry(overlay_key(rt, k)).or_insert_with(|| ReadRec {
                 rt: rt.to_string(),
                 pk: k.clone(),
@@ -1804,8 +1824,7 @@ impl Store for Inner {
         };
         let st = self
             .stmt(&format!(
-                "SELECT fp, val, ver, {} FROM {}{wh} ORDER BY {}{lim}",
-                row_hash_sql("", ncols),
+                "SELECT fp, val, ver FROM {}{wh} ORDER BY {}{lim}",
                 self.tbl(&rt),
                 order.join(",")
             ))
@@ -1826,7 +1845,7 @@ impl Store for Inner {
             limit,
             ncols,
             &out,
-            rows.iter().map(|r| (r.get::<_, i64>(2), r.get::<_, i64>(3))).collect(),
+            rows.iter().map(|r| r.get::<_, i64>(2)).collect(),
         )?;
         Ok(out)
     }
@@ -1863,8 +1882,7 @@ impl Store for Inner {
         };
         let st = self
             .stmt(&format!(
-                "SELECT fp, val, ver, octet_length(val)::bigint, {} FROM {}{wh} ORDER BY {}{lim}",
-                row_hash_sql("", ncols),
+                "SELECT fp, val, ver, octet_length(val)::bigint FROM {}{wh} ORDER BY {}{lim}",
                 self.tbl(&rt),
                 order.join(",")
             ))
@@ -1888,7 +1906,7 @@ impl Store for Inner {
                 limit,
                 ncols,
                 &vals,
-                rows.iter().map(|r| (r.get::<_, i64>(2), r.get::<_, i64>(4))).collect(),
+                rows.iter().map(|r| r.get::<_, i64>(2)).collect(),
             )?;
         }
         Ok(out)
