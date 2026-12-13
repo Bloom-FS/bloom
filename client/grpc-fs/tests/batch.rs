@@ -1192,10 +1192,21 @@ impl BloomFs for Fake {
             let mut g = self.0.lock().unwrap();
             g.rpcs.push("read_dir".into());
             let ino = r.get_ref().ino;
-            let entries = g
+            // pages like the server: names in order after the cookie, at most `limit` (0 = all), eof on the last page
+            let mut names: Vec<(&(u64, String), &u64)> = g
                 .ents
                 .iter()
                 .filter(|(k, _)| k.0 == ino && k.1 > r.get_ref().cookie)
+                .collect();
+            names.sort();
+            let limit = match r.get_ref().limit as usize {
+                0 => usize::MAX,
+                n => n,
+            };
+            let eof = names.len() <= limit;
+            let entries = names
+                .into_iter()
+                .take(limit)
                 .map(|(k, v)| pb::DirEntry {
                     name: k.1.clone(),
                     ino: *v,
@@ -1216,7 +1227,7 @@ impl BloomFs for Fake {
                 })
                 .collect();
             (
-                Response::new(pb::ReadDirResp { entries, eof: true }),
+                Response::new(pb::ReadDirResp { entries, eof }),
                 std::mem::take(&mut g.read_dir_delay_ms),
             )
         };
@@ -15571,5 +15582,217 @@ fn a_failed_write_behind_flush_at_exit_is_undelivered_data_named_by_path() {
     assert!(
         !h.fs.flush_all_for_test(),
         "a swallowed write-behind failure nobody was told about is undelivered at exit"
+    );
+}
+
+// ---- lookups answered from a listing (a directory whose names are looked up one by one is listed once: see bat_lookup)
+
+/// A Batch mount and a server directory `d` (ino 700) holding `n` files f0..f(n-1) (inos 7000..), `size` bytes each.
+fn list_h(cfg: BatchCfg, n: u64) -> H {
+    let h = setup_with(
+        cfg,
+        Opt {
+            batch: true,
+            ..Default::default()
+        },
+    );
+    {
+        let mut g = h.srv.lock().unwrap();
+        g.attrs.insert(700, mk_attr(700, libc::S_IFDIR | 0o755));
+        g.ents.insert((1, "d".into()), 700);
+        for i in 0..n {
+            let mut a = mk_attr(7000 + i, libc::S_IFREG | 0o644);
+            a.size = 10 + i;
+            g.attrs.insert(7000 + i, a);
+            g.ents.insert((700, format!("f{i}")), 7000 + i);
+        }
+    }
+    h
+}
+/// the errno of a lookup that must fail
+fn look_err(h: &H, parent: u64, name: &str) -> Option<i32> {
+    look(h, parent, name).err().and_then(|e| e.raw_os_error())
+}
+fn rpc_n(h: &H, pre: &str) -> usize {
+    h.srv.lock().unwrap().rpcs.iter().filter(|r| r.starts_with(pre)).count()
+}
+fn look(h: &H, parent: u64, name: &str) -> io::Result<Entry> {
+    h.fs.lookup(ctx(), parent, &cs(name))
+}
+
+#[test]
+fn lookups_name_by_name_list_the_directory_once_and_the_next_names_cost_no_round_trip() {
+    let h = list_h(quiet(), 10);
+    for i in 0..10u64 {
+        let e = look(&h, 700, &format!("f{i}")).unwrap();
+        assert_eq!(e.inode, 7000 + i);
+        assert_eq!(e.attr.st_size as u64, 10 + i, "the attributes of the listing");
+    }
+    assert_eq!(rpc_n(&h, "lookup:"), 1, "only the first name asks the server");
+    assert_eq!(rpc_n(&h, "read_dir"), 1, "the second lists the directory");
+    let st = h.fs.batch_stats();
+    assert_eq!((st.lookup_lists, st.lookup_list_hits), (1, 9));
+}
+
+#[test]
+fn a_name_the_listing_lacks_still_asks_the_server_so_another_mounts_new_file_is_seen_at_once() {
+    let h = list_h(quiet(), 4);
+    look(&h, 700, "f0").unwrap();
+    look(&h, 700, "f1").unwrap(); // listed now
+    assert_eq!(look_err(&h, 700, "nope"), Some(libc::ENOENT));
+    {
+        // another mount creates a file after the listing
+        let mut g = h.srv.lock().unwrap();
+        g.attrs.insert(7100, mk_attr(7100, libc::S_IFREG | 0o644));
+        g.ents.insert((700, "late".into()), 7100);
+    }
+    assert_eq!(look(&h, 700, "late").unwrap().inode, 7100);
+    assert_eq!(
+        rpc_n(&h, "lookup:"),
+        3,
+        "f0, nope, late: absent names are never answered from a listing"
+    );
+    assert_eq!(rpc_n(&h, "read_dir"), 1);
+}
+
+#[test]
+fn a_name_answered_from_a_listing_gets_only_what_is_left_of_the_ttl() {
+    let h = list_h(quiet(), 3);
+    look(&h, 700, "f0").unwrap();
+    look(&h, 700, "f1").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let e = look(&h, 700, "f2").unwrap();
+    assert_eq!(rpc_n(&h, "lookup:"), 1, "f2 came from the listing");
+    assert!(
+        e.entry_timeout <= Duration::from_millis(700) && e.attr_timeout <= Duration::from_millis(700),
+        "a listing 300 ms old leaves at most 700 ms of the 1 s TTL: {:?} {:?}",
+        e.entry_timeout,
+        e.attr_timeout
+    );
+}
+
+#[test]
+fn a_listing_expires_after_the_ttl() {
+    let h = list_h(BatchCfg { ttl_ms: 200, ..quiet() }, 3);
+    look(&h, 700, "f0").unwrap();
+    look(&h, 700, "f1").unwrap();
+    std::thread::sleep(Duration::from_millis(250));
+    look(&h, 700, "f2").unwrap();
+    assert_eq!(
+        rpc_n(&h, "lookup:"),
+        2,
+        "f0, and f2 once the listing is older than the TTL"
+    );
+}
+
+#[test]
+fn this_mounts_queued_changes_come_before_a_listing_and_a_flush_drops_it() {
+    let h = list_h(quiet(), 6);
+    look(&h, 700, "f0").unwrap();
+    look(&h, 700, "f1").unwrap(); // listed now
+    h.fs.unlink(ctx(), 700, &cs("f3")).unwrap(); // queued
+    assert_eq!(
+        look_err(&h, 700, "f3"),
+        Some(libc::ENOENT),
+        "the queued unlink wins over the listing"
+    );
+    let n = h.create(700, "new").unwrap().inode;
+    assert_eq!(look(&h, 700, "new").unwrap().inode, n, "a queued create is found");
+    let before = rpc_n(&h, "lookup:");
+    h.fs.fsync(ctx(), n, false, 0).unwrap(); // sends the queue
+    assert_eq!(
+        look_err(&h, 700, "f3"),
+        Some(libc::ENOENT),
+        "still gone after the flush"
+    );
+    look(&h, 700, "f4").unwrap();
+    assert!(
+        rpc_n(&h, "lookup:") > before,
+        "after a flush the listing is not used any more"
+    );
+}
+
+#[test]
+fn a_directory_bigger_than_one_page_is_not_listed_for_lookups() {
+    let h = list_h(quiet(), 1001);
+    for i in 0..3 {
+        look(&h, 700, &format!("f{i}")).unwrap();
+    }
+    assert_eq!(rpc_n(&h, "read_dir"), 1, "one page was tried, once");
+    assert_eq!(rpc_n(&h, "lookup:"), 3, "every name asks the server");
+    assert_eq!(h.fs.batch_stats().lookup_list_hits, 0);
+}
+
+#[test]
+fn list_after_zero_turns_lookup_listings_off() {
+    let h = list_h(
+        BatchCfg {
+            list_after: 0,
+            ..quiet()
+        },
+        5,
+    );
+    for i in 0..5 {
+        look(&h, 700, &format!("f{i}")).unwrap();
+    }
+    assert_eq!(rpc_n(&h, "lookup:"), 5);
+    assert_eq!(rpc_n(&h, "read_dir"), 0);
+}
+
+/// A listing taken before this mount rewrote a file through the block store carries the old attributes. The size is raised on the way
+/// out to what this mount published, but a shrunk size and the times would not be corrected: such a file is never answered from a listing.
+#[test]
+fn a_file_this_mount_rewrote_through_the_block_store_is_asked_of_the_server_not_answered_from_a_listing() {
+    let h = setup_with(
+        quiet(),
+        Opt {
+            batch: true,
+            ..Default::default()
+        },
+    );
+    let s3 = common::s3fake::fake();
+    {
+        let mut g = h.srv.lock().unwrap();
+        g.cs_on = true;
+        g.cs_base = s3.addr.clone();
+        g.cs_store = Some(s3.store.clone());
+        g.blk_on = true;
+        g.blk_policy = true;
+    }
+    h.fs.stream_configure(StreamCfg { k: 4, ..scfg(0) }.with_blocks(true, false));
+    let d = h.mkdir(1, "d").unwrap().inode;
+    let mut inos = vec![];
+    for i in 0..3usize {
+        inos.push(bnewfile(&h, d, &format!("f{i}"), &pat(i, 1000)));
+    }
+    fsy(&h, inos[2]).unwrap();
+    {
+        // a file of another mount, which this one never wrote
+        let mut g = h.srv.lock().unwrap();
+        g.attrs.insert(7200, mk_attr(7200, libc::S_IFREG | 0o644));
+        g.ents.insert((d, "s0".into()), 7200);
+    }
+    look(&h, d, "f0").unwrap();
+    look(&h, d, "f1").unwrap(); // listed (f2 at 1000 bytes)
+    h.write(inos[2], 0, &pat(9, 5000));
+    h.close(inos[2]);
+    fsy(&h, inos[2]).unwrap();
+    let (hits, asked) = (h.fs.batch_stats().lookup_list_hits, rpc_n(&h, "lookup:f2"));
+    assert_eq!(
+        look(&h, d, "f2").unwrap().attr.st_size,
+        5000,
+        "the size this mount wrote"
+    );
+    assert_eq!(rpc_n(&h, "lookup:f2"), asked + 1, "f2 is asked of the server");
+    assert_eq!(
+        h.fs.batch_stats().lookup_list_hits,
+        hits,
+        "not answered from the listing"
+    );
+    look(&h, d, "s0").unwrap();
+    assert_eq!(
+        h.fs.batch_stats().lookup_list_hits,
+        hits + 1,
+        "a file this mount never wrote still is"
     );
 }
