@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bench.sh: end-to-end benchmark of Bloom (FUSE mount, bloom-server, PostgreSQL, object store) against the local disk.
 #
-# Usage: scripts/bench.sh [--store s3|dir|both] [--runs N] [--workloads LIST] [--no-local] [--dir DIR]
+# Usage: scripts/bench.sh [--store s3|dir|both] [--runs N] [--workloads LIST] [--cold] [--no-local] [--dir DIR]
 #   --store s3|dir|both  the server's object store (default both). s3: RustFS in Docker, reached through presigned URLs
 #                        (the production path). dir: the server's local-directory store and its stand-in HTTP listener
 #   --runs N             runs of every workload (default 3); each run uses a fresh volume or a fresh local directory
@@ -9,6 +9,14 @@
 #                        (cargo build -j4 of client/), 3 metadata (10,000 empty files: create, stat, rename, delete),
 #                        4 throughput (1 GiB file: write, read after a remount), 5 Bloom operations on the extracted tree
 #                        (commit, branch, mount, diff, merge; runs inside workload 1, which it needs)
+#   --cold               also measure the reads of workloads 1, 3 and 4 cold, on both sides: the walk and the read-back
+#                        of the tree, the stat of the 10,000 files, the read of the 1 GiB file (metrics *_cold_*).
+#                        Before every cold read, Bloom: `bloom flush`, `bloom umount`, restart bloom-server, PostgreSQL
+#                        and (S3) RustFS and wait until they answer; both sides: sync and drop the kernel caches;
+#                        Bloom: mount again. Dropping the caches needs exactly this command to work without a password:
+#                          echo 3 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null
+#                        for example with the sudoers rule `USER ALL=(root) NOPASSWD: /usr/bin/tee /proc/sys/vm/drop_caches`.
+#                        --cold stops at once, before anything else, when that command is refused.
 #   --no-local           skip the local-disk baseline
 #   --dir DIR            work directory (default ${TMPDIR:-/tmp}/bloom-bench). Inputs are cached in DIR/cache; every
 #                        invocation writes DIR/results-<UTC time>/; mounts, local copies and the server live in DIR too
@@ -17,8 +25,10 @@
 # makes a 1 GiB random file and a copy of client/ (symlinks resolved, no target/), runs the local baseline, then for
 # each store starts PostgreSQL (and RustFS) in Docker and bloom-server on loopback, runs the workloads, deletes each
 # volume after its run, and stops everything it started. A Bloom timing that writes includes `bloom flush` (when it
-# returns, the data is stored on the server); a local timing that writes includes `sync`. Cold Bloom reads follow
-# `bloom umount` + a new mount. The page cache is never dropped (that needs root).
+# returns, the data is stored on the server); a local timing that writes includes `sync`. Reads: a "fresh mount" read
+# follows `bloom umount` + a new mount (the client's caches are empty; the server side and the page cache are warm); a
+# warm read (*_warm_*) repeats a read on the same mount or directory, on both sides; a cold read (*_cold_*, --cold)
+# follows the cold step above. Without --cold, no cache is dropped.
 #
 # Output in DIR/results-<time>/: results.tsv (store, workload, run, metric, value, unit, note; one line per
 # measurement or check), summary.tsv and summary.txt (median, min, max per metric and the ratio to local),
@@ -29,7 +39,8 @@
 # BENCH_SERVER_BIN and BENCH_BLOOM_BIN), and for workload 2 the toolchain of client/rust-toolchain.toml with the
 # client's dependencies already in ~/.cargo (the build runs --offline: `cd client && cargo fetch --locked` once).
 # About 25 GB free in DIR. Duration: about 1 h for the default (3 runs, both stores; 57 min on a 16-thread desktop),
-# half of it reading the extracted tree back (BENCH_VERIFY_CONTENT=first shortens it).
+# half of it reading the extracted tree back (BENCH_VERIFY_CONTENT=first shortens it); --cold reads the tree back two
+# more times per run.
 #
 # Ports, 127.0.0.1 only, checked free at start: BENCH_GRPC_PORT 38930, BENCH_METRICS_PORT 38931, BENCH_OBJECTS_PORT
 # 38932 (dir store), BENCH_PG_PORT 45440, BENCH_S3_PORT 39900, BENCH_S3_CONSOLE_PORT 39901 (RustFS console, disabled).
@@ -43,7 +54,7 @@ set -u
 set -o pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-STORES=both RUNS=3 WORKLOADS=1,2,3,4,5 LOCAL=1 WORK=${TMPDIR:-/tmp}/bloom-bench
+STORES=both RUNS=3 WORKLOADS=1,2,3,4,5 LOCAL=1 COLD=0 WORK=${TMPDIR:-/tmp}/bloom-bench
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit "${1:-2}"; }
 need_arg() { [ "$1" -ge 2 ] || { echo "bench.sh: $2 needs a value" >&2; usage 64; }; }
@@ -52,6 +63,7 @@ while [ $# -gt 0 ]; do
     --store) need_arg $# "$1"; STORES=$2; shift 2 ;;
     --runs) need_arg $# "$1"; RUNS=$2; shift 2 ;;
     --workloads) need_arg $# "$1"; WORKLOADS=$2; shift 2 ;;
+    --cold) COLD=1; shift ;;
     --no-local) LOCAL=0; shift ;;
     --dir) need_arg $# "$1"; WORK=$2; shift 2 ;;
     -h | --help) usage 0 ;;
@@ -175,6 +187,9 @@ preflight() {
     for c in "$PG_NAME" "$RUSTFS_NAME"; do container_exists "$c" && die "a container named $c exists already; it is not ours to remove"; done
   fi
   has_w 2 && { command -v cargo > /dev/null || die "workload 2 needs cargo"; }
+  if [ "$COLD" = 1 ]; then
+    drop_caches 2> /dev/null || die "--cold needs to drop the kernel caches without a password, and this was refused: echo 3 | sudo -n tee /proc/sys/vm/drop_caches. Allow exactly that, for example with the sudoers rule '$(id -un) ALL=(root) NOPASSWD: /usr/bin/tee /proc/sys/vm/drop_caches', or run without --cold"
+  fi
   local free_kb; free_kb=$(df -Pk "$WORK" | awk 'NR == 2 { print $4 }')
   [ "${free_kb:-0}" -gt 25000000 ] || die "less than 25 GB free in $WORK"
 }
@@ -240,6 +255,7 @@ versions() {
     fi
     echo "cargo_jobs      $JOBS"
     echo "verify_content  $VERIFY_CONTENT"
+    echo "cold            $([ "$COLD" = 1 ] && echo 'on (--cold)' || echo off)"
   } >> "$OUT/versions.txt"
 }
 
@@ -265,6 +281,52 @@ close_target() { # STORE NAME DIR: delete the local copy, or unmount and delete 
   mountpoint -q "$3" && bumount "$3"
   "$BLOOM" "$2" delete-volume --yes >> "$LOGS/$1-volumes.log" 2>&1 || log "delete-volume $2 failed (see $LOGS/$1-volumes.log)"
 }
+# the only privileged command of the script (--cold): write back dirty pages, then drop the page cache, dentries, inodes
+drop_caches() { sync; echo 3 | sudo -n tee /proc/sys/vm/drop_caches > /dev/null; }
+cold_step() { # STORE NAME DIR WORKLOAD RUN LABEL: make the next read cold (--cold); Bloom: DIR is mounted again after it
+  local s=$1 name=$2 dir=$3 w=$4 r=$5 what t0 rc=0
+  t0=$(now)
+  if [ "$s" = local ]; then
+    what="sync, drop the kernel caches"
+  else
+    what="bloom flush, bloom umount, restart bloom-server and PostgreSQL$([ "$s" = s3 ] && echo ' and RustFS'), sync, drop the kernel caches, mount"
+    "$BLOOM" flush "$dir" >> "$LOGS/$s-flush.log" 2>&1 || rc=1
+    bumount "$dir" || rc=1
+    restart_backends "$s" "$name" || rc=1
+  fi
+  drop_caches || rc=1
+  if [ "$s" != local ]; then bmount "$name" "$dir" || rc=1; fi
+  check "$s" "$w" "$r" "cold_before_$6" $rc "$what ($(since "$t0") s)"
+  return $rc
+}
+walk_tree() { # STORE RUN DIR METRIC NOTE: find over the extracted tree, timed and checked against the archive
+  local t0 got ok sfx; t0=$(now); got=$(walk "$3")
+  record "$1" w1 "$2" "$4" "$(since "$t0")" s "$5"
+  sfx=${4#walk}; sfx=${sfx%_s}
+  [ "$got" = "$EXP_FILES $EXP_DIRS $EXP_LINKS $EXP_BYTES" ]; ok=$?
+  check "$1" w1 "$2" "tree_complete$sfx" $ok "found files/dirs/symlinks/bytes: $got; expected $EXP_FILES $EXP_DIRS $EXP_LINKS $EXP_BYTES"
+}
+compare_tree() { # STORE RUN DIR METRIC OUTFILE NOTE: tar --compare (reads every file back), timed and checked
+  local t0 t1 vrc ok sfx
+  t0=$(now); timeout "$STEP_TIMEOUT" tar -df "$KTAR" -C "$3" > "$5" 2>&1; t1=$(now)
+  # owner and mode differ from the archive for every entry (not root, umask): not counted
+  vrc=$(grep -cvE ': (Uid|Gid|Mode) differs$' "$5")
+  record "$1" w1 "$2" "$4" "$(sub_t "$t0" "$t1")" s "$6"
+  sfx=${4#compare}; sfx=${sfx%_s}
+  [ "$vrc" = 0 ]; ok=$?; check "$1" w1 "$2" "content_equal$sfx" $ok "$vrc difference(s) in content, size, mtime or symlink target (see $5)"
+}
+stat_files() { # STORE RUN DIR PREFIX NOTE: find -printf %s over the files of workload 3 (one stat each), timed and checked
+  local t0 el n ok; t0=$(now); n=$(find "$3" -type f -printf '%s\n' | wc -l); el=$(since "$t0")
+  record "$1" w3 "$2" "${4}_s" "$el" s "$5"
+  record "$1" w3 "$2" "${4}_ops" "$(rate "$NFILES" "$el")" ops/s "$4"
+  [ "$n" = "$NFILES" ]; ok=$?; check "$1" w3 "$2" "${4}_count" $ok "$n files seen"
+}
+read_big() { # STORE RUN FILE PREFIX NOTE LOG: dd of the 1 GiB file to /dev/null, timed
+  local t0 t1 rc; t0=$(now); timeout "$STEP_TIMEOUT" dd if="$3" of=/dev/null bs=1M >> "$6" 2>&1; rc=$?; t1=$(now)
+  record "$1" w4 "$2" "${4}_s" "$(sub_t "$t0" "$t1")" s "$5"
+  record "$1" w4 "$2" "${4}_MBps" "$(rate 1073.741824 "$(sub_t "$t0" "$t1")")" MB/s ""
+  check "$1" w4 "$2" "${4}_exit" $rc "dd exit $rc"
+}
 walk() { # DIR -> "files dirs symlinks bytes" of the tree, one traversal
   find "$1" -printf '%y %s\n' | awk '{ n[$1]++; if ($1 == "f") s += $2 } END { printf "%d %d %d %.0f\n", n["f"], n["d"], n["l"], s }'
 }
@@ -284,7 +346,7 @@ PERL_APPEND='my ($root, $tag) = @ARGV; while (my $p = <STDIN>) { chomp $p; open(
 
 # --- workload 1: archive extraction (+ workload 5 on the extracted tree) -----------------------------------------
 w1_run() {
-  local s=$1 r=$2 name=w1-r$2 dir l t0 t1 t2 rc frc vrc got ok mf
+  local s=$1 r=$2 name=w1-r$2 dir l t0 t1 t2 rc frc ok mf vc
   dir=$(dir_of "$s" "$name"); l=$LOGS/$s-w1-r$r.log
   log "[$s] workload 1 run $r: tar xf linux-$KVER.tar"
   open_target "$s" "$name" "$dir" || { check "$s" w1 "$r" setup 1 "mount failed"; return 1; }
@@ -296,20 +358,22 @@ w1_run() {
   record "$s" w1 "$r" total_s "$(sub_t "$t0" "$t2")" s "tar xf + durable"
   check "$s" w1 "$r" extract_exit $((rc + frc)) "tar exit $rc, durable exit $frc"
   remount "$s" "$name" "$dir" w1 "$r" || check "$s" w1 "$r" remount 1 "umount/mount failed"
-  t0=$(now); got=$(walk "$dir"); record "$s" w1 "$r" walk_s "$(since "$t0")" s "find over the tree$([ "$s" = local ] || echo ', cold client cache')"
-  [ "$got" = "$EXP_FILES $EXP_DIRS $EXP_LINKS $EXP_BYTES" ]; ok=$?; check "$s" w1 "$r" tree_complete $ok "found files/dirs/symlinks/bytes: $got; expected $EXP_FILES $EXP_DIRS $EXP_LINKS $EXP_BYTES"
+  walk_tree "$s" "$r" "$dir" walk_s "find over the tree$([ "$s" = local ] && echo ', warm caches' || echo ', fresh mount')"
+  walk_tree "$s" "$r" "$dir" walk_warm_s "find over the tree again, same $([ "$s" = local ] && echo directory || echo mount) (warm)"
   # the same types, modes, sizes, names and symlink targets as the local extraction (same tar, same umask)
   mf=$(manifest "$dir" "$l.manifest")
   if [ "$s" = local ]; then [ -s "$OUT/local-manifest" ] || echo "$mf" > "$OUT/local-manifest"
   elif [ -s "$OUT/local-manifest" ]; then
     [ "$mf" = "$(cat "$OUT/local-manifest")" ]; ok=$?; check "$s" w1 "$r" same_as_local $ok "manifest $mf, local $(cat "$OUT/local-manifest") (type, mode, size, path, symlink target; $l.manifest)"
   fi
-  if [ "$VERIFY_CONTENT" = all ] || { [ "$VERIFY_CONTENT" = first ] && [ "$r" = 1 ]; }; then
-    t0=$(now); timeout "$STEP_TIMEOUT" tar -df "$KTAR" -C "$dir" > "$l.compare" 2>&1; t1=$(now)
-    # owner and mode differ from the archive for every entry (not root, umask): not counted
-    vrc=$(grep -cvE ': (Uid|Gid|Mode) differs$' "$l.compare")
-    record "$s" w1 "$r" compare_s "$(sub_t "$t0" "$t1")" s "tar --compare: reads every file back"
-    [ "$vrc" = 0 ]; ok=$?; check "$s" w1 "$r" content_equal $ok "$vrc difference(s) in content, size, mtime or symlink target (see $l.compare)"
+  vc=0; if [ "$VERIFY_CONTENT" = all ] || { [ "$VERIFY_CONTENT" = first ] && [ "$r" = 1 ]; }; then vc=1; fi
+  if [ $vc = 1 ]; then
+    compare_tree "$s" "$r" "$dir" compare_s "$l.compare" "tar --compare: reads every file back$([ "$s" = local ] || echo ', fresh mount (after the walks)')"
+    compare_tree "$s" "$r" "$dir" compare_warm_s "$l.compare-warm" "tar --compare again, same $([ "$s" = local ] && echo directory || echo mount) (warm)"
+  fi
+  if [ "$COLD" = 1 ]; then
+    cold_step "$s" "$name" "$dir" w1 "$r" walk && walk_tree "$s" "$r" "$dir" walk_cold_s "find over the tree, cold (--cold)"
+    [ $vc = 1 ] && cold_step "$s" "$name" "$dir" w1 "$r" compare && compare_tree "$s" "$r" "$dir" compare_cold_s "$l.compare-cold" "tar --compare, cold (--cold)"
   fi
   if [ "$s" != local ]; then
     bumount "$dir"
@@ -397,17 +461,16 @@ w3_phase() { # STORE RUN PHASE PERL DIR: one timed phase + durable
   check "$s" w3 "$r" "$p" $((rc + frc)) "exit $rc, durable exit $frc"
 }
 w3_run() {
-  local s=$1 r=$2 name=w3-r$2 dir t0 el n ok
+  local s=$1 r=$2 name=w3-r$2 dir n ok
   dir=$(dir_of "$s" "$name")
   log "[$s] workload 3 run $r: $NFILES files in one directory"
   open_target "$s" "$name" "$dir" || { check "$s" w3 "$r" setup 1 "mount failed"; return 1; }
   mkdir "$dir/m" && durable "$s" "$dir"; sync
   w3_phase "$s" "$r" create "$PERL_CREATE" "$dir/m"
   remount "$s" "$name" "$dir" || check "$s" w3 "$r" remount 1 "umount/mount failed"
-  t0=$(now); n=$(find "$dir/m" -type f -printf '%s\n' | wc -l); el=$(since "$t0")
-  record "$s" w3 "$r" stat_s "$el" s "find -printf %s over $NFILES files$([ "$s" = local ] && echo ', warm dentry cache' || echo ', fresh mount')"
-  record "$s" w3 "$r" stat_ops "$(rate "$NFILES" "$el")" ops/s stat
-  [ "$n" = "$NFILES" ]; ok=$?; check "$s" w3 "$r" stat_count $ok "$n files seen"
+  stat_files "$s" "$r" "$dir/m" stat "find -printf %s over $NFILES files$([ "$s" = local ] && echo ', warm dentry cache' || echo ', fresh mount')"
+  stat_files "$s" "$r" "$dir/m" stat_warm "find -printf %s again, same $([ "$s" = local ] && echo directory || echo mount) (warm)"
+  [ "$COLD" = 1 ] && cold_step "$s" "$name" "$dir" w3 "$r" stat && stat_files "$s" "$r" "$dir/m" stat_cold "find -printf %s over $NFILES files, cold (--cold)"
   w3_phase "$s" "$r" rename "$PERL_RENAME" "$dir/m"
   w3_phase "$s" "$r" delete "$PERL_UNLINK" "$dir/m"
   n=$(find "$dir/m" -mindepth 1 | wc -l); [ "$n" = 0 ]; ok=$?; check "$s" w3 "$r" empty_after_delete $ok "$n entries left"
@@ -427,16 +490,15 @@ w4_run() {
   record "$s" w4 "$r" write_MBps "$(rate 1073.741824 "$(sub_t "$t0" "$t2")")" MB/s "1 MB = 10^6 bytes"
   check "$s" w4 "$r" write_exit $((rc + frc)) "dd exit $rc, durable exit $frc"
   remount "$s" "$name" "$dir" w4 "$r" || check "$s" w4 "$r" remount 1 "umount/mount failed"
-  t0=$(now); timeout "$STEP_TIMEOUT" dd if="$dir/big.bin" of=/dev/null bs=1M >> "$l" 2>&1; rc=$?; t1=$(now)
-  record "$s" w4 "$r" read_s "$(sub_t "$t0" "$t1")" s "dd bs=1M$([ "$s" = local ] && echo ', page cache (the file was just written)' || echo ', fresh mount')"
-  record "$s" w4 "$r" read_MBps "$(rate 1073.741824 "$(sub_t "$t0" "$t1")")" MB/s ""
-  check "$s" w4 "$r" read_exit $rc "dd exit $rc"
+  read_big "$s" "$r" "$dir/big.bin" read "dd bs=1M$([ "$s" = local ] && echo ', page cache (the file was just written)' || echo ', fresh mount')" "$l"
+  read_big "$s" "$r" "$dir/big.bin" read_warm "dd bs=1M again, same $([ "$s" = local ] && echo directory || echo mount) (warm)" "$l"
   if [ "$s" = local ]; then
     t0=$(now); dd if="$dir/big.bin" of=/dev/null bs=1M iflag=direct >> "$l" 2>&1; rc=$?; t1=$(now)
     record "$s" w4 "$r" read_direct_s "$(sub_t "$t0" "$t1")" s "dd bs=1M iflag=direct (O_DIRECT: not from the page cache)"
     record "$s" w4 "$r" read_direct_MBps "$(rate 1073.741824 "$(sub_t "$t0" "$t1")")" MB/s ""
     check "$s" w4 "$r" read_direct_exit $rc "dd exit $rc"
   fi
+  [ "$COLD" = 1 ] && cold_step "$s" "$name" "$dir" w4 "$r" read && read_big "$s" "$r" "$dir/big.bin" read_cold "dd bs=1M, cold (--cold)" "$l"
   cmp -s "$RAND" "$dir/big.bin"; check "$s" w4 "$r" content_equal $? "cmp with the source"
   close_target "$s" "$name" "$dir"
 }
@@ -460,25 +522,31 @@ run_suite() { # STORE
 # --- servers ----------------------------------------------------------------------------------------------------
 # The containers use the host network, bound to 127.0.0.1: a published port (-p) would put Docker's userland proxy
 # (docker-proxy) between the server and PostgreSQL, and between the mount and RustFS, on every round trip.
+wait_pg() { # PostgreSQL answers on TCP (the image's entrypoint first initialises with a server on the unix socket only)
+  for _ in $(seq 1 90); do docker exec "$PG_NAME" psql -h 127.0.0.1 -U postgres -Atc 'select 1' > /dev/null 2>&1 && return 0; sleep 1; done
+  return 1
+}
+awscli() { # ARGS: one aws-cli command against RustFS, in a short-lived container
+  docker run --rm --name "bloom-bench-awscli-$((++AWSCLI_N))" --network host -e AWS_ACCESS_KEY_ID="$S3_KEY" -e AWS_SECRET_ACCESS_KEY="$S3_SECRET" \
+    -e AWS_DEFAULT_REGION=us-east-1 "$AWSCLI_IMAGE" --endpoint-url "http://127.0.0.1:$S3_PORT" "$@" >> "$LOGS/docker-run.log" 2>&1
+}
+AWSCLI_N=0
 start_pg() {
   docker run -d --rm --name "$PG_NAME" --network host -e PGPORT="$PG_PORT" -e POSTGRES_PASSWORD="$PG_PASS" "$PG_IMAGE" \
     -c listen_addresses=127.0.0.1 > "$LOGS/docker-run.log" 2>&1
   container_exists "$PG_NAME" && CONTAINERS+=("$PG_NAME")
-  # the image's entrypoint initialises with a server on the unix socket only: wait for TCP
-  for _ in $(seq 1 90); do docker exec "$PG_NAME" psql -h 127.0.0.1 -U postgres -Atc 'select 1' > /dev/null 2>&1 && return 0; sleep 1; done
-  die "PostgreSQL did not start (see $LOGS/docker-run.log)"
+  wait_pg || die "PostgreSQL did not start (see $LOGS/docker-run.log)"
 }
 start_rustfs() {
-  local i
   docker run -d --rm --name "$RUSTFS_NAME" --network host -e RUSTFS_ADDRESS="127.0.0.1:$S3_PORT" -e RUSTFS_CONSOLE_ENABLE=false \
     -e RUSTFS_CONSOLE_ADDRESS="127.0.0.1:$S3_CONSOLE_PORT" -e RUSTFS_ACCESS_KEY="$S3_KEY" -e RUSTFS_SECRET_KEY="$S3_SECRET" "$RUSTFS_IMAGE" >> "$LOGS/docker-run.log" 2>&1
   container_exists "$RUSTFS_NAME" && CONTAINERS+=("$RUSTFS_NAME")
-  for i in $(seq 1 40); do
-    docker run --rm --name "bloom-bench-awscli-$i" --network host -e AWS_ACCESS_KEY_ID="$S3_KEY" -e AWS_SECRET_ACCESS_KEY="$S3_SECRET" -e AWS_DEFAULT_REGION=us-east-1 \
-      "$AWSCLI_IMAGE" --endpoint-url "http://127.0.0.1:$S3_PORT" s3 mb "s3://$BUCKET" >> "$LOGS/docker-run.log" 2>&1 && return 0
-    sleep 2
-  done
+  for _ in $(seq 1 40); do awscli s3 mb "s3://$BUCKET" && return 0; sleep 2; done
   die "RustFS did not start or the bucket could not be created (see $LOGS/docker-run.log)"
+}
+wait_rustfs() { # RustFS answers: the bucket can be listed
+  for _ in $(seq 1 40); do awscli s3 ls "s3://$BUCKET" && return 0; sleep 2; done
+  return 1
 }
 start_server() { # STORE
   local s=$1 d=$SRVDIR/$1
@@ -499,12 +567,28 @@ start_server() { # STORE
     printf '[volumes]\nblock_prefixes = ["*"]\ndefault_quota_bytes = %s\n' "$QUOTA"
   } > "$d/bloom.toml"
   chmod 600 "$d/bloom.toml"
-  "$SERVER" --config "$d/bloom.toml" > "$LOGS/server-$s.log" 2>&1 < /dev/null &
-  SERVER_PID=$!
-  for _ in $(seq 1 120); do port_busy "$GRPC_PORT" && break; kill -0 "$SERVER_PID" 2> /dev/null || die "bloom-server exited (see $LOGS/server-$s.log)"; sleep 0.5; done
-  port_busy "$GRPC_PORT" || die "bloom-server does not listen on $GRPC_PORT"
+  launch_server "$s" || die "bloom-server did not start (see $LOGS/server-$s.log)"
   export BLOOM_URL="http://127.0.0.1:$GRPC_PORT" BLOOM_TOKEN_FILE="$d/token" BLOOM_CONFIG="$d/client.conf"
   "$BLOOM" volumes >> "$LOGS/$s-volumes.log" 2>&1 || die "bloom volumes failed against the new server"
+}
+launch_server() { # STORE: run bloom-server with the config start_server wrote; true once it listens
+  local s=$1
+  "$SERVER" --config "$SRVDIR/$s/bloom.toml" >> "$LOGS/server-$s.log" 2>&1 < /dev/null &
+  SERVER_PID=$!
+  for _ in $(seq 1 120); do port_busy "$GRPC_PORT" && return 0; kill -0 "$SERVER_PID" 2> /dev/null || return 1; sleep 0.5; done
+  return 1
+}
+restart_backends() { # STORE VOLUME: restart bloom-server, PostgreSQL and (S3) RustFS (--cold); true when the new server serves VOLUME
+  # bloom-server is restarted too: after a PostgreSQL restart, a running server's catalog calls (volumes, quota,
+  # delete-volume) kept failing with "connection closed" in a test, while volume operations recovered
+  local s=$1 vol=$2 c
+  stop_server
+  for c in ${CONTAINERS[@]+"${CONTAINERS[@]}"}; do docker restart -t 30 "$c" >> "$LOGS/docker-run.log" 2>&1 || { log "docker restart $c failed"; return 1; }; done
+  wait_pg || { log "PostgreSQL does not answer after its restart"; return 1; }
+  if [ "$s" = s3 ]; then wait_rustfs || { log "RustFS does not answer after its restart"; return 1; }; fi
+  launch_server "$s" || { log "bloom-server did not start again (see $LOGS/server-$s.log)"; return 1; }
+  "$BLOOM" volumes > "$LOGS/$s-volumes.last" 2>&1; cat "$LOGS/$s-volumes.last" >> "$LOGS/$s-volumes.log"
+  grep -q "^$vol " "$LOGS/$s-volumes.last" || { log "the restarted server does not list volume $vol"; return 1; }
 }
 
 store_suite() { # STORE
@@ -553,7 +637,7 @@ summarize() {
 
 # --- main -------------------------------------------------------------------------------------------------------
 T_START=$(now)
-log "bench.sh: stores ${STORE_LIST[*]}, runs $RUNS, workloads $WORKLOADS, local baseline $([ $LOCAL = 1 ] && echo yes || echo no), results in $OUT"
+log "bench.sh: stores ${STORE_LIST[*]}, runs $RUNS, workloads $WORKLOADS, local baseline $([ $LOCAL = 1 ] && echo yes || echo no), cold $([ $COLD = 1 ] && echo yes || echo no), results in $OUT"
 preflight
 prepare_inputs
 versions
