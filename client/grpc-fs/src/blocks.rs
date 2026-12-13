@@ -411,7 +411,10 @@ pub enum Why {
     Exit,
 }
 
-/// the small files of one listed directory: the first read of any of them plans them all (ReadPlanMany) and prefetches the blocks they share
+/// the small files of one listed directory: the first read of any of them plans them all (ReadPlanMany, up to 256 per call). Their bytes are
+/// fetched by the reads themselves: no prefetch of the blocks they share (it downloaded each 4 MiB pack about 7.5 times while a
+/// tree was read back on S3, 11 GB for 1.5 GB, because it ignored the blocks already in flight); a block read a second time is
+/// fetched whole once by the read path (single flight), which serves the following files from memory.
 pub(crate) struct DirSib {
     files: Vec<(u64, u64)>,
     planned: AtomicBool,
@@ -551,7 +554,6 @@ pub struct Rt {
     pub n_rd_ranged: AtomicU64,
     pub n_plan_rpcs: AtomicU64,
     pub n_pf_blocks: AtomicU64,
-    pub n_pf_bytes: AtomicU64,
     pub n_rd_fallback: AtomicU64,
     pub n_rd_files: AtomicU64,
     pub n_packs: AtomicU64,
@@ -623,7 +625,6 @@ impl Rt {
             n_rd_ranged: Default::default(),
             n_plan_rpcs: Default::default(),
             n_pf_blocks: Default::default(),
-            n_pf_bytes: Default::default(),
             n_rd_fallback: Default::default(),
             n_rd_files: Default::default(),
             n_packs: Default::default(),
@@ -684,7 +685,7 @@ impl Rt {
         format!(
             "{why}{}{}",
             format!(
-                " blk_packs={} blk_entries={} blk_files={} blk_put_bytes={} blk_exists={} blk_commit_ms={} blk_partial={} blk_reputs={} blk_fail={} blk_entry_errs={} blk_contract={} blk_einval={} blk_estale_conflict={} blk_estale_retry={} flush(full/fsync/barrier/timer/exit)={}/{}/{}/{}/{} cache(hits/misses/waits/bytes)={}/{}/{}/{} blk_rd(files/cache/ranged/plan_rpcs/prefetch_blocks/prefetch_bytes/fallbacks)={}/{}/{}/{}/{}/{}/{} blk_rdmis={} blk_commit_refused={} blk_refused_errnos={} blk_rename_retry={} blk_rename_retry_max={} blk_ino_mismatch={} blk_commit_before_create={} blk_zero_attr={} blk_pub_patched={}",
+                " blk_packs={} blk_entries={} blk_files={} blk_put_bytes={} blk_exists={} blk_commit_ms={} blk_partial={} blk_reputs={} blk_fail={} blk_entry_errs={} blk_contract={} blk_einval={} blk_estale_conflict={} blk_estale_retry={} flush(full/fsync/barrier/timer/exit)={}/{}/{}/{}/{} cache(hits/misses/waits/bytes)={}/{}/{}/{} blk_rd(files/cache/ranged/plan_rpcs/whole_blocks/fallbacks)={}/{}/{}/{}/{}/{} blk_rdmis={} blk_commit_refused={} blk_refused_errnos={} blk_rename_retry={} blk_rename_retry_max={} blk_ino_mismatch={} blk_commit_before_create={} blk_zero_attr={} blk_pub_patched={}",
                 g(&self.n_packs),
                 g(&self.n_entries),
                 g(&self.n_files),
@@ -713,7 +714,6 @@ impl Rt {
                 g(&self.n_rd_ranged),
                 g(&self.n_plan_rpcs),
                 g(&self.n_pf_blocks),
-                g(&self.n_pf_bytes),
                 g(&self.n_rd_fallback),
                 g(&self.n_rdmis),
                 refused_n,
@@ -2552,7 +2552,7 @@ impl Core {
                 }
             }
         }
-        // first touch of a listed directory: plan the siblings in one call (the 256 around this file), prefetch the blocks they share in the background
+        // first touch of a listed directory: plan the siblings in one call (the 256 around this file)
         PLAN_MISS.fetch_add(1, Ordering::Relaxed);
         let sib = rt.siblings.lock().unpoison().get(&ino).cloned();
         let inos: Vec<u64> = match &sib {
@@ -2633,9 +2633,6 @@ impl Core {
             }
         }
         let mine = files.iter().find(|f| f.ino == ino).cloned();
-        if many {
-            self.blk_prefetch_blocks(*ctx, &files);
-        }
         if let Some(m) = &mine {
             if m.status == 0 && !m.eof && m.size > 0 {
                 let mut g = rt.plan_big.lock().unpoison();
@@ -2663,62 +2660,6 @@ impl Core {
         Ok(mine
             .filter(|f| f.status == 0 && f.eof && stored.contains(&f.ino))
             .map(Arc::new))
-    }
-    /// blocks referenced by two or more of these files are fetched whole (one GET for all their files) into the cache, in the background, verified by sha256 (= the block id)
-    fn blk_prefetch_blocks(self: &Arc<Self>, _ctx: Context, files: &[pb::FilePlan]) {
-        use std::collections::HashMap as M;
-        let mut refs: M<[u8; 32], (usize, pb::Remote)> = M::new();
-        for f in files {
-            if f.status != 0 {
-                continue;
-            }
-            for sg in &f.segments {
-                if let Some(pb::segment::Kind::Remote(r)) = &sg.kind {
-                    if let Ok(id) = <[u8; 32]>::try_from(r.sha256.as_slice()) {
-                        let e = refs.entry(id).or_insert((0, r.clone()));
-                        e.0 += 1;
-                    }
-                }
-            }
-        }
-        let cap = self.stream.blk.cfg.lock().unpoison().cache_bytes as u64 / 2;
-        let mut budget = cap;
-        let mut jobs = vec![];
-        let mut ids = vec![];
-        for (id, (n, r)) in refs {
-            if n >= 2 && (r.obj_len as u64) <= budget && self.stream.blk.cache.peek(&id).is_none() {
-                budget -= r.obj_len as u64;
-                ids.push(id);
-                jobs.push(crate::direct::GetJob {
-                    url: r.url.clone(),
-                    headers: r.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect(),
-                    off: 0,
-                    len: 0,
-                    chunk: CHUNK,
-                    crcs: vec![],
-                    sha: Some(r.sha256.clone()),
-                });
-            }
-        }
-        if jobs.is_empty() {
-            return;
-        }
-        let me = self.clone();
-        std::thread::Builder::new()
-            .name("bloom-block-pf".into())
-            .spawn(move || {
-                let tr = me.cs_transport();
-                let gate = crate::direct::MemGate::new(64 << 20);
-                let res = crate::direct::get_all(&tr, jobs, 8, &gate);
-                for (id, r) in ids.into_iter().zip(res) {
-                    if let Ok(b) = r {
-                        me.stream.blk.n_pf_blocks.fetch_add(1, Ordering::Relaxed);
-                        me.stream.blk.n_pf_bytes.fetch_add(b.len() as u64, Ordering::Relaxed);
-                        me.stream.blk.cache.insert_verified(id, b);
-                    }
-                }
-            })
-            .ok();
     }
     /// A read of a small file of a block volume: plan (ReadPlanMany, cached) + bytes from the block cache or a verified ranged GET. None = use the ordinary paths.
     pub(crate) fn blk_read(
