@@ -8565,14 +8565,29 @@ mod fuse_harness {
     #[test]
     fn stream_four_worker_threads_deliver_one_files_requests_out_of_order_and_every_byte_arrives() {
         let h = setup_with(quiet(), Opt::default());
-        let f = fstream(&h, scfg(2 << 20));
+        // a hole that stays open longer than `hole_ms` ends stream mode: this test is about reordering, so a worker descheduled by a
+        // loaded test machine (CI: 2 vCPUs for ~330 tests) must not end it
+        let f = fstream(
+            &h,
+            StreamCfg {
+                hole_ms: 10_000,
+                ..scfg(2 << 20)
+            },
+        );
         let (e, ino, fh) = f.create(1, "w4", 0o644, (libc::O_WRONLY | libc::O_CREAT) as u32);
         assert_eq!(e, 0);
         let n = 24usize;
         let next = std::sync::atomic::AtomicUsize::new(0);
+        // (first MiB not written yet, MiBs written past it): a write more than `reorder` (4 MiB) past the first missing byte also ends
+        // stream mode, and the other workers would get there while one of them is descheduled: a worker waits until it is at most
+        // 3 MiB ahead, as with the kernel's jitter, which this test reproduces
+        let done = (
+            std::sync::Mutex::new((0usize, std::collections::BTreeSet::new())),
+            std::sync::Condvar::new(),
+        );
         std::thread::scope(|sc| {
             for t in 0..4u64 {
-                let (f, next) = (&f, &next);
+                let (f, next, done) = (&f, &next, &done);
                 sc.spawn(move || {
                     // the kernel's workers take requests from one queue: each takes the next one, with scheduling jitter
                     loop {
@@ -8581,7 +8596,21 @@ mod fuse_harness {
                             break;
                         }
                         std::thread::sleep(Duration::from_micros(((i as u64 * 7919 + t * 104729) % 3000) + 50));
+                        let mut g = done.0.lock().unwrap();
+                        while g.0 + 3 < i {
+                            g = done.1.wait(g).unwrap();
+                        }
+                        drop(g);
                         assert_eq!(f.write(ino, fh, (i * MIB) as u64, &pat(i * MIB, MIB)), (0, MIB as u32));
+                        let mut g = done.0.lock().unwrap();
+                        g.1.insert(i);
+                        while {
+                            let first = g.0;
+                            g.1.remove(&first)
+                        } {
+                            g.0 += 1;
+                        }
+                        done.1.notify_all();
                     }
                 });
             }
@@ -9035,14 +9064,24 @@ fn stream_every_barrier_drains_and_matches_the_byte_model() {
         drop(h);
     }
 }
-/// 3 MiB through a stream (threshold 1 MiB) so that one block is cut, which the server refuses permanently; then wait until it has failed
+/// where the stream of `failed_block_setup` starts its first block: the first chunk boundary past the 1 MiB threshold (35 x 30,000)
+const FAILED_BLOCK_OFF: u64 = 1_050_000;
+/// 2 MiB through a stream (threshold 1 MiB): the second write cuts one block (1,050,000..2,040,000), which the server refuses
+/// permanently; then wait until the client has the failure. No write may follow the cut here: the block is sent from its own
+/// thread, so a later write of the setup could see the failure first and fail the setup instead of the test (CI, 2 vCPUs)
 fn failed_block_setup() -> (H, u64) {
     let h = sh(scfg(1 << 20));
     h.srv.lock().unwrap().wb_fail_from = Some((1, libc::EIO, tonic::Code::Internal));
     let ino = snew(&h, "e");
-    wseq(&h, ino, 0, 3 * MIB, MIB); // the block is cut at the third MiB; every write so far was accepted
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(h.srv.lock().unwrap().wb_calls >= 1, "a block was attempted");
+    wseq(&h, ino, 0, 2 * MIB, MIB); // the block is cut by the second write; both writes are accepted
+    let t = std::time::Instant::now();
+    while h.fs.stream_stats().1 < 1 {
+        // counted once the server's reply reached the client
+        assert!(t.elapsed() < Duration::from_secs(10), "the block was never sent");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100)); // the sender records the failure right after counting the block
+    assert_eq!(h.srv.lock().unwrap().wb_calls, 1, "one block was attempted");
     (h, ino)
 }
 #[test]
@@ -9058,8 +9097,8 @@ fn stream_a_failed_block_is_reported_at_flush() {
         "no size is published for a failed stream"
     );
     assert!(
-        ssize(&h, ino) <= (2 * MIB) as u64,
-        "block data must stay unpublished (only the plain head write may extend the size): {}",
+        ssize(&h, ino) <= FAILED_BLOCK_OFF,
+        "block data must stay unpublished (only the plain head writes may extend the size): {}",
         ssize(&h, ino)
     );
 }
@@ -9067,7 +9106,7 @@ fn stream_a_failed_block_is_reported_at_flush() {
 fn stream_a_failed_block_is_reported_by_the_next_write() {
     let (h, ino) = failed_block_setup();
     assert_eq!(
-        wtry(&h, ino, (3 * MIB) as u64, &pat(3 * MIB, MIB)).map_err(errno),
+        wtry(&h, ino, (2 * MIB) as u64, &pat(2 * MIB, MIB)).map_err(errno),
         Err(libc::EIO),
         "the next write must carry the error"
     );
