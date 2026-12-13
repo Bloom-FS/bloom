@@ -11755,9 +11755,9 @@ fn blocks_reading_a_listed_directory_plans_it_once_and_serves_the_files_from_one
     assert_eq!(bcalls(&h, "many:"), 1, "one ReadPlanMany for the whole directory");
     assert_eq!(bkv_rd(&h, 3), 1);
     let dg = gets(&s3) - g0;
-    assert!(
-        dg >= 1 && dg <= 2,
-        "one whole-block GET (a concurrent prefetch may add a second): nothing else for 30 files: {dg}"
+    assert_eq!(
+        dg, 1,
+        "one whole-block GET, nothing else for 30 files (no background prefetch of the shared block on top of the read's own fetch)"
     );
     assert_eq!(
         bkv_rd(&h, 2),
@@ -11780,13 +11780,13 @@ fn blocks_reading_a_listed_directory_plans_it_once_and_serves_the_files_from_one
         "no plain Read RPC"
     );
 }
-/// the n-th number of blk_rd(files/cache/ranged/plan_rpcs/prefetch_blocks/prefetch_bytes/fallbacks)=a/b/c/...
+/// the n-th number of blk_rd(files/cache/ranged/plan_rpcs/whole_blocks/fallbacks)=a/b/c/...
 fn bkv_rd(h: &H, n: usize) -> u64 {
     let l = h.fs.blocks_line();
     let v = l
         .split_whitespace()
-        .find_map(|x| x.strip_prefix("blk_rd(files/cache/ranged/plan_rpcs/prefetch_blocks/prefetch_bytes/fallbacks)="))
-        .unwrap_or("0/0/0/0/0/0/0");
+        .find_map(|x| x.strip_prefix("blk_rd(files/cache/ranged/plan_rpcs/whole_blocks/fallbacks)="))
+        .unwrap_or("0/0/0/0/0/0");
     v.split('/').nth(n).and_then(|x| x.parse().ok()).unwrap_or(0)
 }
 #[test]
@@ -11799,7 +11799,7 @@ fn blocks_a_corrupt_block_download_is_caught_and_the_read_falls_back_to_the_plai
         same(&sread(&h, a, 0, 1 << 20).unwrap(), &pat(5, 70_000)),
         "the plain Read of the server answers"
     );
-    assert_eq!(bkv_rd(&h, 6), 1, "one fallback counted");
+    assert_eq!(bkv_rd(&h, 5), 1, "one fallback counted");
     assert!(h.fs.chunks_line().contains("crc_failures="));
 }
 #[test]
