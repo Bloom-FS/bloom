@@ -32,9 +32,6 @@ fn fnv(d: &[u8]) -> u64 {
     }
     h
 }
-fn pat(n: usize, b: u8) -> Vec<u8> {
-    (0..n).map(|i| b.wrapping_add((i % 251) as u8)).collect()
-}
 
 /// Path-based handle on one session (branch) of one volume.
 #[derive(Clone)]
@@ -44,6 +41,8 @@ struct B {
     vol: String,
     sess: String,
 }
+// Each oracle binary carries its own copy of the shared client helpers, so this one does not use all of them.
+#[allow(dead_code)]
 impl B {
     fn with(&self, sess: &str) -> B {
         let mut b = self.clone();
@@ -341,7 +340,7 @@ impl B {
                     }
                 };
                 for e in &r.entries {
-                    let a = e.attr.clone().unwrap();
+                    let a = e.attr.unwrap();
                     let p = format!("{path}/{}", e.name);
                     cookie = e.name.clone();
                     let kind = a.mode & 0o170_000;
@@ -495,9 +494,7 @@ impl Report {
 }
 
 /// Build main (ours) / w (theirs) from a base map {path: bytes}; edit with the closures; returns (pre-merge main tree, MergeResp, post-merge main tree).
-struct Scen {
-    b: B,
-}
+struct Scen;
 impl Scen {
     async fn setup(vol: &str, c: &B, base: &[(&str, Vec<u8>)]) -> B {
         let mut m = B {
@@ -1052,7 +1049,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // S10: merge latency, flag on vs off (small changelog 30 lines, 100 lines, 5000 lines), 5 rounds each: server-reported elapsed_ms and client wall.
         // on = both sides edit the file (flag on: merged); off = the same scenario (flag off: refused as a conflict, the time to refuse); control = only theirs edits (copy path), on and off.
         scen!("latency", rep, vol, {
-            fn p50(v: &mut Vec<u128>) -> u128 {
+            fn p50(v: &mut [u128]) -> u128 {
                 v.sort_unstable();
                 v[v.len() / 2]
             }

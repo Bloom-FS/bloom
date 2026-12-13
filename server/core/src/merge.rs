@@ -3,7 +3,7 @@
 //! transactions and swapped in atomically at the end. The orchestration (one detached task, one transaction per step) lives in the server; this module
 //! holds the pure steps: [`begin`], [`Planner::step`] / [`Planner::absorb`], [`apply_step`], [`finish`], [`abort`].
 use crate::poison::MutexExt;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 use crate::store::Store;
@@ -511,8 +511,9 @@ struct Replaced {
     base: i64,
     theirs: i64,
 }
+/// One key's decision in a merge step (opaque outside this module).
 #[derive(Clone, Debug)]
-struct Decided {
+pub struct Decided {
     key: (i64, String),
     dec: KeyDec,
     b: Option<Ent>,
@@ -894,10 +895,11 @@ impl Planner {
                         let raw = get_dirent(ldb, &self.job.theirs, inv.get(&key.0).copied().unwrap_or(key.0), &key.1)
                             .await?
                             .map(|d| d.ino);
-                        if let Some(raw) = raw {
-                            if raw != oe.0 && !self.remap.contains_key(&raw) {
-                                new_remap.push((raw, oe.0));
-                            }
+                        if let Some(raw) = raw
+                            && raw != oe.0
+                            && !self.remap.contains_key(&raw)
+                        {
+                            new_remap.push((raw, oe.0));
                         }
                         KeyDec::Same
                     }
@@ -1182,18 +1184,20 @@ impl Planner {
                 }
             }
             // result is "gone" for a base directory that either side removed
-            if let Some(be) = d.b {
-                if be.1 == 4 && (d.o.is_none() || d.t.is_none()) && !matches!(d.dec, KeyDec::Conflict(_)) {
-                    deleted_dirs.insert(be.0);
-                }
+            if let Some(be) = d.b
+                && be.1 == 4
+                && (d.o.is_none() || d.t.is_none())
+                && !matches!(d.dec, KeyDec::Conflict(_))
+            {
+                deleted_dirs.insert(be.0);
             }
         }
-        for (ino, _) in &removed_o {
+        for ino in removed_o.keys() {
             if added_o.contains_key(ino) {
                 moved_o.insert(*ino);
             }
         }
-        for (ino, _) in &removed_t {
+        for ino in removed_t.keys() {
             if added_t.contains_key(ino) {
                 moved_t.insert(*ino);
             }
@@ -1221,19 +1225,18 @@ impl Planner {
             });
         }
         for (ino, ro) in &removed_o {
-            if let (Some(rt), Some(ao), Some(at)) = (removed_t.get(ino), added_o.get(ino), added_t.get(ino)) {
-                if ro.intersection(rt).next().is_some()
-                    && ao != at
-                    && !is_dir_ino(ino)
-                    && let Some(k) = at.iter().next()
-                {
-                    raw.push(RawConflict {
-                        parent: k.0,
-                        name: k.1.clone(),
-                        ino: *ino,
-                        reason: "rename vs rename".into(),
-                    });
-                }
+            if let (Some(rt), Some(ao), Some(at)) = (removed_t.get(ino), added_o.get(ino), added_t.get(ino))
+                && ro.intersection(rt).next().is_some()
+                && ao != at
+                && !is_dir_ino(ino)
+                && let Some(k) = at.iter().next()
+            {
+                raw.push(RawConflict {
+                    parent: k.0,
+                    name: k.1.clone(),
+                    ino: *ino,
+                    reason: "rename vs rename".into(),
+                });
             }
         }
         for (p, (n, ino)) in &parents_with_adds {
@@ -1933,7 +1936,7 @@ pub async fn apply_step(ldb: &mut impl Store, j: &Job, work: &[Work], pos: (usiz
                         batch.push((*ino, *first, *last));
                         jx += 1;
                     }
-                    let jj = &*j;
+                    let jj = j;
                     let ldb_r = &*ldb;
                     let fetched = futures::future::join_all(batch.iter().map(|(ino, f, l)| async move {
                         let (t, o) = futures::future::join(
@@ -2453,10 +2456,11 @@ pub fn diff_assemble(
         })
         .collect();
     for k in keys {
-        if let (Some(e), None) = (k.a, k.b) {
-            if e.1 != 4 && added_inos.contains(&e.0) {
-                removed.insert(e.0, format!("{}/{}", pa(k.key.0), k.key.1));
-            }
+        if let (Some(e), None) = (k.a, k.b)
+            && e.1 != 4
+            && added_inos.contains(&e.0)
+        {
+            removed.insert(e.0, format!("{}/{}", pa(k.key.0), k.key.1));
         }
     }
     let mut out = vec![];
@@ -2507,29 +2511,29 @@ pub fn diff_assemble(
         }
     }
     for ino in changed_inos {
-        if !explained.contains(ino) {
-            if let Some(p) = paths_b.get(ino) {
-                explained.insert(*ino);
-                out.push(fsops::Change {
-                    path: p.clone(),
-                    kind: 1,
-                    old_path: String::new(),
-                    xattr_names: xn(*ino),
-                });
-            }
+        if !explained.contains(ino)
+            && let Some(p) = paths_b.get(ino)
+        {
+            explained.insert(*ino);
+            out.push(fsops::Change {
+                path: p.clone(),
+                kind: 1,
+                old_path: String::new(),
+                xattr_names: xn(*ino),
+            });
         }
     }
     // Inodes whose ONLY difference is their xattrs
     for (ino, names) in xdiff {
-        if !explained.contains(ino) {
-            if let Some(p) = paths_b.get(ino) {
-                out.push(fsops::Change {
-                    path: p.clone(),
-                    kind: 4,
-                    old_path: String::new(),
-                    xattr_names: names.clone(),
-                });
-            }
+        if !explained.contains(ino)
+            && let Some(p) = paths_b.get(ino)
+        {
+            out.push(fsops::Change {
+                path: p.clone(),
+                kind: 4,
+                old_path: String::new(),
+                xattr_names: names.clone(),
+            });
         }
     }
     out.sort_by(|x, y| x.path.cmp(&y.path));

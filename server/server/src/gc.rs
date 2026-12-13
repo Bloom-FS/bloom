@@ -22,7 +22,6 @@ pub struct GcParams {
 
 #[derive(Default, Debug, Clone)]
 pub struct GcStats {
-    pub objects: usize,
     pub live_bytes: u64,
     pub dead_bytes: u64,
     pub orphan_objects: usize,
@@ -241,7 +240,6 @@ pub async fn run(
                         .map(|(_, (sz, _))| *sz)
                         .collect();
                     rep.stats = Some(GcStats {
-                        objects: per.len(),
                         live_bytes: live.max(0) as u64,
                         dead_bytes: (total - live).max(0) as u64,
                         orphan_objects: orphans.len(),
@@ -280,7 +278,7 @@ pub async fn run(
                             check!();
                             let b = Arc::new(batch.iter().map(|c| c.0.clone()).collect::<Vec<_>>());
                             raw_db
-                                .run(move |mut ldb| {
+                                .run(move |ldb| {
                                     let b = b.clone();
                                     async move {
                                         for sha in b.iter() {
@@ -322,7 +320,7 @@ pub async fn run(
                     if p.apply && !resurrect.is_empty() {
                         let b = Arc::new(resurrect.clone());
                         raw_db
-                            .run(move |mut ldb| {
+                            .run(move |ldb| {
                                 let b = b.clone();
                                 async move {
                                     for sha in b.iter() {
@@ -369,18 +367,17 @@ pub async fn run(
                     if !due.is_empty() {
                         let b = Arc::new(due.clone());
                         raw_db
-                            .run(move |mut ldb| {
+                            .run(move |ldb| {
                                 let b = b.clone();
                                 async move {
                                     for sha in b.iter() {
                                         let k = ObjGc::key(sha.clone())?;
                                         if let Some(mut r) =
                                             ldb.load_record::<ObjGc>(&k, RecordReadMode::Serializable).await?
+                                            && r.state == GC_MARKED
                                         {
-                                            if r.state == GC_MARKED {
-                                                r.state = GC_DELETING;
-                                                ldb.store_record(&r).await?;
-                                            }
+                                            r.state = GC_DELETING;
+                                            ldb.store_record(&r).await?;
                                         }
                                     }
                                     Ok::<_, BloomFsError>(())
@@ -435,7 +432,7 @@ pub async fn run(
                             rep.deleted += done.len();
                             let b = Arc::new(done);
                             raw_db
-                                .run(move |mut ldb| {
+                                .run(move |ldb| {
                                     let b = b.clone();
                                     async move {
                                         for sha in b.iter() {
@@ -476,7 +473,7 @@ pub async fn run(
                         check!();
                         let b = Arc::new(batch.to_vec());
                         raw_db
-                            .run(move |mut ldb| {
+                            .run(move |ldb| {
                                 let b = b.clone();
                                 async move {
                                     for sha in b.iter() {
@@ -486,10 +483,9 @@ pub async fn run(
                                                 RecordReadMode::Serializable,
                                             )
                                             .await?
+                                            && r.state == GC_DELETED
                                         {
-                                            if r.state == GC_DELETED {
-                                                ldb.delete_record(&r).await?;
-                                            }
+                                            ldb.delete_record(&r).await?;
                                         }
                                     }
                                     Ok::<_, BloomFsError>(())

@@ -419,7 +419,7 @@ async fn do_group(
                 async move {
                     if ldb
                         .stored_data_generation()
-                        .map_or(true, |gn| gn.0 < bloom_fs_core::model::CHUNKS_GENERATION)
+                        .is_none_or(|gn| gn.0 < bloom_fs_core::model::CHUNKS_GENERATION)
                     {
                         return Ok((0usize, batch.len()));
                     }
@@ -665,12 +665,13 @@ mod tests {
     }
     #[test]
     fn plan_picks_dead_blocks_old_enough_and_merges_small_ones() {
-        let mut rows = vec![];
-        rows.push(row(1, 1, 0, 1, 2_000_000, 0, 200_000)); // block 1: 90 % dead
-        rows.push(row(1, 2, 0, 2, 2_000_000, 0, 1_800_000)); // block 2: 10 % dead
-        rows.push(row(1, 3, 0, 3, 2_000_000, 0, 200_000)); // block 3: 90 % dead but too young
-        rows.push(row(1, 4, 0, 4, 500_000, 0, 500_000)); // block 4: small, fully live
-        rows.push(row(1, 5, 0, 5, 600_000, 0, 600_000)); // block 5: small, fully live
+        let rows = vec![
+            row(1, 1, 0, 1, 2_000_000, 0, 200_000),   // block 1: 90 % dead
+            row(1, 2, 0, 2, 2_000_000, 0, 1_800_000), // block 2: 10 % dead
+            row(1, 3, 0, 3, 2_000_000, 0, 200_000),   // block 3: 90 % dead but too young
+            row(1, 4, 0, 4, 500_000, 0, 500_000),     // block 4: small, fully live
+            row(1, 5, 0, 5, 600_000, 0, 600_000),     // block 5: small, fully live
+        ];
         let blocks = account(&rows);
         let mut a = ages(&[1, 2, 4, 5], 700_000);
         a.insert(vec![3u8; 32], 1_000);

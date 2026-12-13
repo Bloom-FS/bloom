@@ -60,12 +60,12 @@ fn env_bytes(k: &str, d: u64) -> u64 {
 }
 impl StreamCfg {
     pub fn from_env(opt_on: bool, chunks_opt: bool) -> StreamCfg {
-        let chunks = chunks_opt || std::env::var("BLOOM_CHUNKS").map_or(false, |v| v == "1");
+        let chunks = chunks_opt || std::env::var("BLOOM_CHUNKS").is_ok_and(|v| v == "1");
         StreamCfg {
             chunks,
             spill_close: std::env::var("BLOOM_CHUNKS_SPILL").map_or(true, |v| v != "eager"),
             hold: env_bytes("BLOOM_CHUNKS_HOLD", 32 << 20) as usize,
-            on: opt_on || chunks || std::env::var("BLOOM_STREAM").map_or(false, |v| v == "1"),
+            on: opt_on || chunks || std::env::var("BLOOM_STREAM").is_ok_and(|v| v == "1"),
             after: env_bytes("BLOOM_STREAM_AFTER", 8 << 20),
             k: (env_bytes("BLOOM_STREAM_K", 8) as usize).clamp(1, 16),
             mem: env_bytes("BLOOM_STREAM_MEM", 64 << 20) as usize,
@@ -301,7 +301,7 @@ impl Mgr {
         if m.len() > 10_000 {
             m.retain(|_, s| {
                 s.m.lock()
-                    .map_or(false, |g| matches!(g.phase, Phase::Streaming | Phase::Busy))
+                    .is_ok_and(|g| matches!(g.phase, Phase::Streaming | Phase::Busy))
             });
         }
         m.entry(ino)
@@ -359,7 +359,7 @@ impl Mgr {
     }
     fn remove(&self, ino: u64, s: &Arc<Stream>) {
         let mut m = self.map.lock().unpoison();
-        if m.get(&ino).map_or(false, |x| Arc::ptr_eq(x, s)) {
+        if m.get(&ino).is_some_and(|x| Arc::ptr_eq(x, s)) {
             m.remove(&ino);
         }
     }
@@ -435,9 +435,9 @@ impl Core {
         if !self.stream.on.load(Ordering::Relaxed) {
             return false;
         }
-        self.stream.lookup(ino).map_or(false, |s| {
-            matches!(s.m.lock().unpoison().phase, Phase::Streaming | Phase::Busy)
-        })
+        self.stream
+            .lookup(ino)
+            .is_some_and(|s| matches!(s.m.lock().unpoison().phase, Phase::Streaming | Phase::Busy))
     }
     /// (bytes the streams hold, streams with data not yet delivered: streaming or being drained); a stream locked right now counts as one
     pub(crate) fn stream_pending(&self) -> (u64, u64) {
@@ -552,7 +552,7 @@ impl Core {
                     let ce = g.acc_off + g.acc.len() as u64;
                     let hole_old = g
                         .hole_since
-                        .map_or(false, |t| t.elapsed() > Duration::from_millis(cfg.hole_ms));
+                        .is_some_and(|t| t.elapsed() > Duration::from_millis(cfg.hole_ms));
                     // block store: a hole that stays open (a write far ahead whose gap never fills within the window) is NOT a reason to leave the stream and wait for a commit: the early pieces join the gathered dirty extents (older bytes under any newer gathered ones) and the stream goes on
                     let mut hole_old = hole_old;
                     if hole_old && blocks && g.rand_bytes + g.pending_bytes <= blk_rand_cap() {
@@ -644,13 +644,11 @@ impl Core {
                     } else {
                         // overwrite, random write, beyond the reorder window: not a stream
                         self.stream.n_fallback.fetch_add(1, Ordering::Relaxed);
-                        if blocks && off < g.acc_off {
-                            if self.stream.n_patch_late.fetch_add(1, Ordering::Relaxed) < 40 {
-                                eprintln!(
-                                    "bloom: LATE ino={ino} off={off} len={len} acc_off={} ce={ce} pub_size={} contig_start={}",
-                                    g.acc_off, g.pub_size, g.start
-                                );
-                            }
+                        if blocks && off < g.acc_off && self.stream.n_patch_late.fetch_add(1, Ordering::Relaxed) < 40 {
+                            eprintln!(
+                                "bloom: LATE ino={ino} off={off} len={len} acc_off={} ce={ce} pub_size={} contig_start={}",
+                                g.acc_off, g.pub_size, g.start
+                            );
                         }
                         g.no_direct = true;
                         drop(g);
@@ -666,12 +664,7 @@ impl Core {
                         // a file created through the Batch queue has no attributes of its own here yet: seed them from the Batch overlay so the written size is never lost
                         let seed = if blocks
                             && self.opt.batch
-                            && !self
-                                .nodes
-                                .lock()
-                                .unpoison()
-                                .get(&ino)
-                                .map_or(false, |n| n.attr.is_some())
+                            && !self.nodes.lock().unpoison().get(&ino).is_some_and(|n| n.attr.is_some())
                         {
                             self.bat_getattr(ctx, ino).ok().flatten()
                         } else {
@@ -781,7 +774,7 @@ impl Core {
         self.blk_learn_ctime(ino, a.ctime_ns);
         let mut ng = self.nodes.lock().unpoison();
         let n = ng.entry(ino).or_default();
-        n.attr = Some((a.clone(), Instant::now()));
+        n.attr = Some((a, Instant::now()));
         n.inflight += 1; // the attributes we hold are newer than any server reply until the drain (fresh_attr honours this)
         self.bump(n);
         Ok(a.size)
@@ -790,7 +783,7 @@ impl Core {
     /// put bytes at the contiguous end (lock held). The first bytes after an unaligned start go with a plain Write (the server merges them into the partial chunk).
     fn stream_absorb(&self, g: &mut Inner, ino: u64, mut data: &[u8]) -> io::Result<()> {
         let _a = crate::phasetrace::span("stream_absorb");
-        if g.acc.is_empty() && g.acc_off % CHUNK as u64 != 0 && !data.is_empty() && self.blk_active() {
+        if g.acc.is_empty() && !g.acc_off.is_multiple_of(CHUNK as u64) && !data.is_empty() && self.blk_active() {
             // block store: no plain Write (refused on block volumes): the head chunk's old bytes are merged into the first piece (zeros past the server's size)
             let floor = g.acc_off / CHUNK as u64 * CHUNK as u64;
             let n = (g.acc_off - floor) as usize;
@@ -798,7 +791,7 @@ impl Core {
             self.stream.mem.fetch_add(old.len(), Ordering::Relaxed);
             g.acc = old;
             g.acc_off = floor;
-        } else if g.acc.is_empty() && g.acc_off % CHUNK as u64 != 0 && !data.is_empty() {
+        } else if g.acc.is_empty() && !g.acc_off.is_multiple_of(CHUNK as u64) && !data.is_empty() {
             let h = (CHUNK - (g.acc_off % CHUNK as u64) as usize).min(data.len());
             let ns = self.plain_write(&g.ctx, ino, g.acc_off, &data[..h])?;
             g.pub_size = g.pub_size.max(ns);
@@ -845,7 +838,7 @@ impl Core {
             g.acc_off += blk_len as u64;
             g.inflight += 1;
             let ctx = g.ctx;
-            if cfg.blocks && blk.len() % CHUNK == 0 && off % CHUNK as u64 == 0 && self.blk_active() {
+            if cfg.blocks && blk.len().is_multiple_of(CHUNK) && off.is_multiple_of(CHUNK as u64) && self.blk_active() {
                 // block store: the full block goes into the shared pack (staged, committed in the background / at the next flush); nothing is sent from here
                 g.staged_any = true;
                 self.blk_push(&ctx, ino, off / CHUNK as u64, &blk, None);
@@ -854,7 +847,12 @@ impl Core {
                 g.inflight -= 1;
                 continue;
             }
-            if cfg.chunks && cfg.spill_close && !g.no_direct && blk.len() % CHUNK == 0 && self.cs_ready().is_some() {
+            if cfg.chunks
+                && cfg.spill_close
+                && !g.no_direct
+                && blk.len().is_multiple_of(CHUNK)
+                && self.cs_ready().is_some()
+            {
                 if g.held_bytes + blk.len() <= cfg.hold {
                     g.held_bytes += blk.len();
                     g.held.push((off, blk));
@@ -906,19 +904,15 @@ impl Core {
         g
     }
 
-    /// one block: whole chunks at a chunk-aligned file offset. Idempotent (same keys, same bytes): a resend after an unknown outcome is safe.
-    fn send_block(&self, ctx: &Context, ino: u64, off: u64, data: &[u8]) -> io::Result<()> {
-        self.send_block_x(ctx, ino, off, data, true)
-    }
     /// `direct` = false: the policy keeps this file off the object store (it rewrites bytes it already has)
     fn send_block_x(&self, ctx: &Context, ino: u64, off: u64, data: &[u8], direct: bool) -> io::Result<()> {
-        debug_assert!(off % CHUNK as u64 == 0);
+        debug_assert!(off.is_multiple_of(CHUNK as u64));
         if !direct && self.stream.cfg.lock().unpoison().chunks {
             self.stream.n_policy_inline.fetch_add(1, Ordering::Relaxed);
         }
         if let Some(inf) = if direct { self.cs_ready() } else { None } {
             let n = data.len() / CHUNK;
-            if data.len() % CHUNK == 0 && n >= inf.min && n <= inf.max {
+            if data.len().is_multiple_of(CHUNK) && n >= inf.min && n <= inf.max {
                 match self.send_extent(ctx, ino, off, data) {
                     Ok(()) => {
                         self.stream.n_ext.fetch_add(1, Ordering::Relaxed);
@@ -1217,11 +1211,6 @@ impl Core {
         Ok(last)
     }
 
-    /// Drain: wait for every block in flight, send the tail, then publish the size with ONE SetAttr (only if it grows the file). Ends stream mode.
-    /// Returns the first error of any block or of the drain itself.
-    pub(crate) fn stream_drain(&self, ino: u64) -> io::Result<()> {
-        self.stream_drain_x(ino, false)
-    }
     /// `reset`: also forget what the detector has counted for an inode that is not streaming (truncate, O_TRUNC, rename/unlink). Implicit barriers (every plain write calls flush_ino first) must NOT reset it.
     fn stream_drain_x(&self, ino: u64, reset: bool) -> io::Result<()> {
         self.stream_drain_y(ino, reset, true)

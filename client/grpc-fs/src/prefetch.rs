@@ -44,7 +44,7 @@ impl PfCfg {
                 .unwrap_or(d)
         };
         PfCfg {
-            on: opt_on || std::env::var("BLOOM_READ_PREFETCH").map_or(false, |v| v == "1"),
+            on: opt_on || std::env::var("BLOOM_READ_PREFETCH").is_ok_and(|v| v == "1"),
             k: (n("BLOOM_READ_PREFETCH_K", 8) as usize).clamp(1, 32),
             mem: n("BLOOM_READ_PREFETCH_MEM", 64 << 20) as usize,
             after: n("BLOOM_READ_PREFETCH_AFTER", 2) as u32,
@@ -305,7 +305,7 @@ impl Core {
             return None;
         }
         // beyond the known end of the file: empty answer
-        if g.eof_blk.map_or(false, |e| idx > e) {
+        if g.eof_blk.is_some_and(|e| idx > e) {
             PF_HITS.fetch_add(1, Ordering::Relaxed);
             return Some(Vec::new());
         }
@@ -325,7 +325,7 @@ impl Core {
         let ahead = if plan { plan_window() * GROUP } else { cfg.k as u64 };
         let mut b = idx;
         while b <= idx + ahead {
-            if g.eof_blk.map_or(false, |e| b > e) {
+            if g.eof_blk.is_some_and(|e| b > e) {
                 break;
             }
             if self.pf.mem.load(Ordering::Relaxed)
@@ -343,7 +343,7 @@ impl Core {
                     // one thread per run of absent blocks inside a GROUP-aligned window
                     let gend = (b / GROUP + 1) * GROUP;
                     let mut e = b;
-                    while e < gend && !g.blocks.contains_key(&e) && !g.eof_blk.map_or(false, |x| e > x) {
+                    while e < gend && !g.blocks.contains_key(&e) && !g.eof_blk.is_some_and(|x| e > x) {
                         g.blocks.insert(e, Slot::Pending);
                         e += 1;
                     }
@@ -476,7 +476,7 @@ impl Core {
         }
         {
             let st = self.stream.plan_st.lock().unpoison();
-            if st.0 || st.1.map_or(false, |t| Instant::now() < t) {
+            if st.0 || st.1.is_some_and(|t| Instant::now() < t) {
                 return false;
             }
         }
@@ -622,7 +622,7 @@ impl Core {
                             dest.push((so, sg.len));
                             CP_GET_WHOLE.fetch_add(1, Ordering::Relaxed);
                         } else {
-                            let (ca, cz) = ((a - so) / ck, (z - so + ck - 1) / ck); // chunk indexes inside the segment
+                            let (ca, cz) = ((a - so) / ck, (z - so).div_ceil(ck)); // chunk indexes inside the segment
                             let (a2, z2) = (so + ca * ck, (so + cz * ck).min(so + sl));
                             let crcs: Vec<u32> = rm
                                 .chunk_crc32c

@@ -120,8 +120,8 @@ impl Pack {
         let last_piece = take == bytes.len();
         assert!(
             !last_piece
-                || bytes.len() % CHUNK == 0
-                || publish.map_or(false, |p| p.new_size == first_chunk * CHUNK as u64 + bytes.len() as u64),
+                || bytes.len().is_multiple_of(CHUNK)
+                || publish.is_some_and(|p| p.new_size == first_chunk * CHUNK as u64 + bytes.len() as u64),
             "a short last chunk is only allowed as the end of the file, with its size published"
         );
         let piece = &bytes[..take];
@@ -236,8 +236,10 @@ pub fn entry_violation(first_chunk: u64, bytes: &[u8], publish: Option<Publish>)
     let end = first_chunk * CHUNK as u64 + bytes.len() as u64;
     match publish {
         Some(p) if p.new_size < end => Some("publish size below the entry end"),
-        Some(p) if bytes.len() % CHUNK != 0 && p.new_size != end => Some("short chunk that is not the end of the file"),
-        None if bytes.len() % CHUNK != 0 => Some("short chunk without the size publish"),
+        Some(p) if !bytes.len().is_multiple_of(CHUNK) && p.new_size != end => {
+            Some("short chunk that is not the end of the file")
+        }
+        None if !bytes.len().is_multiple_of(CHUNK) => Some("short chunk without the size publish"),
         _ => None,
     }
 }
@@ -250,7 +252,7 @@ pub fn split_for_packs(
     bytes: &[u8],
     publish: Option<Publish>,
 ) -> Vec<(u64, Vec<u8>, Option<Publish>)> {
-    assert!(first_off % CHUNK as u64 == 0);
+    assert!(first_off.is_multiple_of(CHUNK as u64));
     let step = (cfg.pref / CHUNK).max(1) * CHUNK;
     let mut out = vec![];
     let mut o = 0usize;
@@ -682,51 +684,48 @@ impl Rt {
             g(&self.rdw[3]),
             g(&self.rdw[4])
         );
-        format!(
-            "{why}{}{}",
-            format!(
-                " blk_packs={} blk_entries={} blk_files={} blk_put_bytes={} blk_exists={} blk_commit_ms={} blk_partial={} blk_reputs={} blk_fail={} blk_entry_errs={} blk_contract={} blk_einval={} blk_estale_conflict={} blk_estale_retry={} flush(full/fsync/barrier/timer/exit)={}/{}/{}/{}/{} cache(hits/misses/waits/bytes)={}/{}/{}/{} blk_rd(files/cache/ranged/plan_rpcs/whole_blocks/fallbacks)={}/{}/{}/{}/{}/{} blk_rdmis={} blk_commit_refused={} blk_refused_errnos={} blk_rename_retry={} blk_rename_retry_max={} blk_ino_mismatch={} blk_commit_before_create={} blk_zero_attr={} blk_pub_patched={}",
-                g(&self.n_packs),
-                g(&self.n_entries),
-                g(&self.n_files),
-                g(&self.n_put_bytes),
-                g(&self.n_exists),
-                g(&self.n_commit_ms),
-                g(&self.n_partial),
-                g(&self.n_reput),
-                g(&self.n_fail),
-                g(&self.n_entry_errs),
-                g(&self.n_contract),
-                g(&self.n_einval),
-                g(&self.n_estale),
-                g(&self.n_estale_retry),
-                g(&self.fl_full),
-                g(&self.fl_fsync),
-                g(&self.fl_barrier),
-                g(&self.fl_timer),
-                g(&self.fl_exit),
-                g(&self.cache.hits),
-                g(&self.cache.misses),
-                g(&self.cache.waits),
-                self.cache.bytes(),
-                g(&self.n_rd_files),
-                g(&self.n_rd_cache),
-                g(&self.n_rd_ranged),
-                g(&self.n_plan_rpcs),
-                g(&self.n_pf_blocks),
-                g(&self.n_rd_fallback),
-                g(&self.n_rdmis),
-                refused_n,
-                refused_s,
-                self.n_rename_retry.load(Ordering::Relaxed),
-                self.n_rename_retry_max.load(Ordering::Relaxed),
-                self.n_ino_mismatch.load(Ordering::Relaxed),
-                self.n_commit_before_create.load(Ordering::Relaxed),
-                self.n_zero_attr.load(Ordering::Relaxed),
-                self.n_pub_patched.load(Ordering::Relaxed)
-            ),
-            diag_line()
-        )
+        let counters = format!(
+            " blk_packs={} blk_entries={} blk_files={} blk_put_bytes={} blk_exists={} blk_commit_ms={} blk_partial={} blk_reputs={} blk_fail={} blk_entry_errs={} blk_contract={} blk_einval={} blk_estale_conflict={} blk_estale_retry={} flush(full/fsync/barrier/timer/exit)={}/{}/{}/{}/{} cache(hits/misses/waits/bytes)={}/{}/{}/{} blk_rd(files/cache/ranged/plan_rpcs/whole_blocks/fallbacks)={}/{}/{}/{}/{}/{} blk_rdmis={} blk_commit_refused={} blk_refused_errnos={} blk_rename_retry={} blk_rename_retry_max={} blk_ino_mismatch={} blk_commit_before_create={} blk_zero_attr={} blk_pub_patched={}",
+            g(&self.n_packs),
+            g(&self.n_entries),
+            g(&self.n_files),
+            g(&self.n_put_bytes),
+            g(&self.n_exists),
+            g(&self.n_commit_ms),
+            g(&self.n_partial),
+            g(&self.n_reput),
+            g(&self.n_fail),
+            g(&self.n_entry_errs),
+            g(&self.n_contract),
+            g(&self.n_einval),
+            g(&self.n_estale),
+            g(&self.n_estale_retry),
+            g(&self.fl_full),
+            g(&self.fl_fsync),
+            g(&self.fl_barrier),
+            g(&self.fl_timer),
+            g(&self.fl_exit),
+            g(&self.cache.hits),
+            g(&self.cache.misses),
+            g(&self.cache.waits),
+            self.cache.bytes(),
+            g(&self.n_rd_files),
+            g(&self.n_rd_cache),
+            g(&self.n_rd_ranged),
+            g(&self.n_plan_rpcs),
+            g(&self.n_pf_blocks),
+            g(&self.n_rd_fallback),
+            g(&self.n_rdmis),
+            refused_n,
+            refused_s,
+            self.n_rename_retry.load(Ordering::Relaxed),
+            self.n_rename_retry_max.load(Ordering::Relaxed),
+            self.n_ino_mismatch.load(Ordering::Relaxed),
+            self.n_commit_before_create.load(Ordering::Relaxed),
+            self.n_zero_attr.load(Ordering::Relaxed),
+            self.n_pub_patched.load(Ordering::Relaxed)
+        );
+        format!("{why}{counters}{}", diag_line())
     }
     /// bytes staged or in flight for this inode (0 = nothing of it waits for a commit)
     pub fn store_plans(&self, files: Vec<pb::FilePlan>, e0: &[(u64, u64)]) -> Vec<u64> {
@@ -834,7 +833,7 @@ fn now_ms() -> u64 {
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
-thread_local! { static FSYNC: std::cell::Cell<bool> = std::cell::Cell::new(false); }
+thread_local! { static FSYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// set by the fsync handler around its flush so that the flush reason counters say `fsync`
 pub fn set_fsync(on: bool) {
     FSYNC.with(|f| f.set(on));
@@ -854,7 +853,7 @@ impl Core {
     }
     /// the server accepts blocks for this volume AND the mount asked for them: the stream machinery then feeds the pack instead of WriteBlocks / extents
     pub(crate) fn blk_active(&self) -> bool {
-        self.blk_cfg_on() && self.cs_ready().map_or(false, |i| i.blocks)
+        self.blk_cfg_on() && self.cs_ready().is_some_and(|i| i.blocks)
     }
     fn blk_hold(&self, ino: u64, n: usize) {
         {
@@ -1170,7 +1169,7 @@ impl Core {
                         *pe.entry(e.ino).or_default() += 1;
                     }
                     dg(2, chunks);
-                    for (_, n) in &pe {
+                    for n in pe.values() {
                         match *n {
                             1 => dg(3, 1),
                             2 => dg(4, 1),
@@ -1772,7 +1771,7 @@ impl Core {
                     };
                     let own = moved_all || reapplied.contains(&x.ino)
                         || rt.cgens.lock().unpoison().get(&x.ino).copied().unwrap_or(0) != g_ino.get(&x.ino).copied().unwrap_or(0)
-                        || rt.own_ctimes.lock().unpoison().get(&x.ino).map_or(false, |v| v.contains(&cur))
+                        || rt.own_ctimes.lock().unpoison().get(&x.ino).is_some_and(|v| v.contains(&cur))
                         || (self.opt.batch && self.bat_has_ops(x.ino));
                     if !own {
                         let expected = req.entries.iter().find(|e| e.ino == x.ino && e.expect_ctime_ns != 0).map(|e| e.expect_ctime_ns);
@@ -1807,7 +1806,7 @@ impl Core {
         let rt = &self.stream.blk;
         let taken = {
             let mut st = rt.pack.lock().unpoison();
-            if st.pack.is_empty() || only.map_or(false, |i| !st.pack.holds(i)) {
+            if st.pack.is_empty() || only.is_some_and(|i| !st.pack.holds(i)) {
                 None
             } else {
                 let cfg = *rt.cfg.lock().unpoison();
@@ -1857,7 +1856,7 @@ impl Core {
         if let Some(sz) = self.stream_known_size(a.ino) {
             if sz > a.size {
                 a.size = sz;
-                a.blocks = (sz + 511) / 512;
+                a.blocks = sz.div_ceil(512);
             }
         }
         self.blk_fix_attr(a);
@@ -1909,13 +1908,13 @@ impl Core {
                         );
                     }
                     a.size = ps;
-                    a.blocks = (ps + 511) / 512;
+                    a.blocks = ps.div_ceil(512);
                 }
             }
         }
         // diagnostics: an attribute of size 0 handed to the kernel for a file this mount wrote (staged or an in-memory copy exists) is what a later mmap turns into 'memory map must have a non-zero length'
         if a.size == 0
-            && (self.blk_recent_get(a.ino).map_or(false, |(sz, _)| sz > 0)
+            && (self.blk_recent_get(a.ino).is_some_and(|(sz, _)| sz > 0)
                 || self.stream.blk.stage_at.lock().unpoison().contains_key(&a.ino))
         {
             self.stream.blk.n_zero_attr.fetch_add(1, Ordering::Relaxed);
@@ -1961,7 +1960,7 @@ impl Core {
         if let Some(ws) = self.stream.blk.wsize.lock().unpoison().get(&a.ino).copied() {
             if ws > a.size {
                 a.size = ws;
-                a.blocks = (a.size + 511) / 512;
+                a.blocks = a.size.div_ceil(512);
             }
         }
     }
@@ -2007,12 +2006,6 @@ impl Core {
         let now = Core::now_ns();
         let h = p.hwc.entry(ino).or_insert(0);
         *h = (*h + 1).max(now);
-    }
-    pub(crate) fn blk_wtime(&self, ino: u64) -> Option<i64> {
-        if !self.blk_cfg_on() {
-            return None;
-        }
-        self.stream.blk.pend.lock().unpoison().wtime.get(&ino).copied()
     }
     pub(crate) fn blk_pubsize(&self, ino: u64, reply_ctime_ns: i64) -> Option<u64> {
         if !self.blk_cfg_on() {
@@ -2078,7 +2071,7 @@ impl Core {
     pub(crate) fn blk_wait_ino(&self, ino: u64, why: Why) -> io::Result<()> {
         let _p = crate::phasetrace::span("blk_wait_ino");
         let rt = &self.stream.blk;
-        if rt.staged(ino) == 0 && rt.pend.lock().unpoison().err.get(&ino).is_none() {
+        if rt.staged(ino) == 0 && !rt.pend.lock().unpoison().err.contains_key(&ino) {
             return Ok(());
         }
         let why = if FSYNC.with(|f| f.get()) { Why::Fsync } else { why };
@@ -2168,7 +2161,7 @@ impl Core {
                     let Some(c) = w.upgrade() else { break };
                     let due = {
                         let st = c.stream.blk.pack.lock().unpoison();
-                        !st.pack.is_empty() && st.since.map_or(false, |t| t.elapsed() >= flush_idle())
+                        !st.pack.is_empty() && st.since.is_some_and(|t| t.elapsed() >= flush_idle())
                     };
                     if due {
                         c.blk_seal_run(None, Why::Timer);
@@ -2189,7 +2182,7 @@ impl Core {
         floor_size: u64,
     ) -> io::Result<()> {
         // this tail starts in a later chunk than the file's current short last chunk: that chunk must be rewritten whole first (the server refuses an entry right after a short row)
-        if pub_size % CHUNK as u64 != 0 && acc_off >= pub_size.div_ceil(CHUNK as u64) * CHUNK as u64 {
+        if !pub_size.is_multiple_of(CHUNK as u64) && acc_off >= pub_size.div_ceil(CHUNK as u64) * CHUNK as u64 {
             let floor = pub_size / CHUNK as u64 * CHUNK as u64;
             let mut old = self.blk_read_old(ctx, ino, floor, (pub_size - floor) as usize, pub_size)?;
             old.resize(CHUNK, 0);
@@ -2225,7 +2218,7 @@ impl Core {
         }
         // the file will end at least at `floor_size` (gathered writes far past this tail are applied right after): this tail must then be a FULL chunk, never a short one in the middle of the file
         let target = pub_size.max(floor_size);
-        if end % CHUNK as u64 != 0 && end < target {
+        if !end.is_multiple_of(CHUNK as u64) && end < target {
             let upto = ((end / CHUNK as u64 + 1) * CHUNK as u64).min(target);
             let old = self.blk_read_old(ctx, ino, end, (upto - end) as usize, pub_size)?;
             acc.extend_from_slice(&old);
@@ -2239,7 +2232,7 @@ impl Core {
             .get(&ino)
             .and_then(|n| n.attr.as_ref().map(|(a, _)| a.mtime_ns))
             .unwrap_or(0);
-        let publish = if new_size > pub_size || end % CHUNK as u64 != 0 {
+        let publish = if new_size > pub_size || !end.is_multiple_of(CHUNK as u64) {
             Some(Publish {
                 new_size,
                 mtime_ns: mtime,
@@ -2406,7 +2399,7 @@ impl Core {
         // ONE plan of the committed state for the whole flush: taken now, before any group is staged; the old bytes of every group come from it
         let plan0: Option<Arc<pb::FilePlan>> = if groups.len() > 1
             && self.stream.blk.staged(ino) == 0
-            && self.blk_recent_get(ino).map_or(true, |(sz, _)| sz != size)
+            && self.blk_recent_get(ino).is_none_or(|(sz, _)| sz != size)
         {
             self.stream
                 .blk
@@ -2428,7 +2421,7 @@ impl Core {
                 let (o, v) = &ext[*k];
                 merged[(*o - first) as usize..(*o - first) as usize + v.len()].copy_from_slice(v);
             }
-            let publish = if Some(gi) == first_beyond || (gi == last && range_end % c != 0) {
+            let publish = if Some(gi) == first_beyond || (gi == last && !range_end.is_multiple_of(c)) {
                 Some(Publish {
                     new_size,
                     mtime_ns: Core::now_ns(),
@@ -2543,7 +2536,7 @@ impl Core {
                 });
                 if t.elapsed() < std::time::Duration::from_secs(30)
                     && e == rt.epoch_of(ino)
-                    && fresh.map_or(true, |s| s == sz)
+                    && fresh.is_none_or(|s| s == sz)
                 {
                     rt.rdw[3].fetch_add(1, Ordering::Relaxed);
                     return Ok(None);
@@ -2572,7 +2565,7 @@ impl Core {
             .filter(|f| {
                 e0.iter()
                     .find(|x| x.0 == f.ino)
-                    .map_or(false, |x| rt.epoch_of(f.ino) == x.1)
+                    .is_some_and(|x| rt.epoch_of(f.ino) == x.1)
             })
             .collect();
         let mut files = files;
@@ -2860,7 +2853,7 @@ impl Core {
                             if read_verify() {
                                 // the chunks the read touches, from the cached block, against the crc32c of the plan's row
                                 let ck = CHUNK as u64;
-                                let (ca, cz) = ((a - so) / ck, (z - so + ck - 1) / ck);
+                                let (ca, cz) = ((a - so) / ck, (z - so).div_ceil(ck));
                                 let base = rm.obj_off as usize;
                                 for (j, want) in rm
                                     .chunk_crc32c
@@ -2887,7 +2880,7 @@ impl Core {
                     }
                     // not cached: only the chunks of the segment that the read touches, crc32c per chunk
                     let ck = CHUNK as u64;
-                    let (ca, cz) = ((a - so) / ck, (z - so + ck - 1) / ck);
+                    let (ca, cz) = ((a - so) / ck, (z - so).div_ceil(ck));
                     let (a2, z2) = (so + ca * ck, (so + cz * ck).min(so + sl));
                     let crcs: Vec<u32> = rm
                         .chunk_crc32c
@@ -2911,7 +2904,7 @@ impl Core {
                         )
                         .map_err(|e| {
                             rt.n_rd_fallback.fetch_add(1, Ordering::Relaxed);
-                            io::Error::new(io::ErrorKind::Other, e.to_string())
+                            io::Error::other(e.to_string())
                         })?;
                     rt.n_rd_ranged.fetch_add(1, Ordering::Relaxed);
                     out[(a - off) as usize..(z - off) as usize]

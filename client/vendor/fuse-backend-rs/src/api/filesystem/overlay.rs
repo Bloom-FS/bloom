@@ -176,11 +176,7 @@ pub trait Layer: FileSystem {
 
         // Also check for the unprivileged version of the xattr "user.overlay.opaque".
         let is_opaque = check_attr(ino.into(), UNPRIVILEGED_OPAQUE_XATTR, OPAQUE_XATTR_LEN)?;
-        if is_opaque {
-            return Ok(true);
-        }
-
-        Ok(false)
+        Ok(is_opaque)
     }
 }
 
@@ -195,8 +191,8 @@ pub(crate) fn is_chardev(st: stat64) -> bool {
 pub(crate) fn is_whiteout(st: stat64) -> bool {
     // A whiteout is created as a character device with 0/0 device number.
     // See ref: https://docs.kernel.org/filesystems/overlayfs.html#whiteouts-and-opaque-directories
-    let major = unsafe { libc::major(st.st_rdev) };
-    let minor = unsafe { libc::minor(st.st_rdev) };
+    let major = libc::major(st.st_rdev);
+    let minor = libc::minor(st.st_rdev);
     is_chardev(st) && major == 0 && minor == 0
 }
 

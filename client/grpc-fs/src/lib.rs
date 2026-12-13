@@ -176,12 +176,12 @@ impl Opt {
         let has = |k: &str| v == "all" || v.split(',').any(|x| x == k);
         Opt {
             attr: has("attr"),
-            setattr: has("setattr") || has("write") || std::env::var("BLOOM_WRITE_BEHIND").map_or(false, |v| v == "1"),
-            write: has("write") || std::env::var("BLOOM_WRITE_BEHIND").map_or(false, |v| v == "1"),
+            setattr: has("setattr") || has("write") || std::env::var("BLOOM_WRITE_BEHIND").is_ok_and(|v| v == "1"),
+            write: has("write") || std::env::var("BLOOM_WRITE_BEHIND").is_ok_and(|v| v == "1"),
             neg: has("neg"),
             batch: has("batch"),
             locks: v.split(',').any(|x| x == "locks"),
-            own_attr: std::env::var("BLOOM_OWN_ATTR").map_or(false, |v| v == "1"),
+            own_attr: std::env::var("BLOOM_OWN_ATTR").is_ok_and(|v| v == "1"),
             stream: v.split(',').any(|x| x == "stream"),
             readahead: v.split(',').any(|x| x == "readahead"),
             xattr: v.split(',').any(|x| x == "xattr"),
@@ -461,11 +461,7 @@ impl PathMap {
         if ino <= 1 || name.is_empty() || name == "." || name == ".." {
             return;
         }
-        if self
-            .by_ino
-            .get(&ino)
-            .map_or(false, |(p, n)| *p == parent && &**n == name)
-        {
+        if self.by_ino.get(&ino).is_some_and(|(p, n)| *p == parent && &**n == name) {
             return;
         } // the common case: a name seen again
         if self.by_ino.len() >= PATHS_MAX {
@@ -481,7 +477,7 @@ impl PathMap {
             m.by_name
                 .get(&(p, name_hash(n)))
                 .copied()
-                .filter(|i| m.by_ino.get(i).map_or(false, |(pp, nn)| *pp == p && &**nn == n))
+                .filter(|i| m.by_ino.get(i).is_some_and(|(pp, nn)| *pp == p && &**nn == n))
         };
         let (src, dst) = (find(self, od, o), find(self, nd, nw));
         self.by_name.remove(&(od, name_hash(o)));
@@ -519,7 +515,8 @@ impl PathMap {
 }
 
 pub struct GrpcFs {
-    rt: tokio::runtime::Runtime,
+    /// keeps the runtime of the mount's RPCs alive
+    _rt: tokio::runtime::Runtime,
     core: Arc<Core>,
     dirs: Mutex<HashMap<u64, Arc<Vec<pb::DirEntry>>>>,
     next_dh: AtomicU64,
@@ -680,7 +677,7 @@ fn art_note(nm: &str) {
     }
 }
 fn art_seen(nm: &str) -> bool {
-    ART_SEEN.lock().unpoison().as_ref().map_or(false, |h| h.contains(nm))
+    ART_SEEN.lock().unpoison().as_ref().is_some_and(|h| h.contains(nm))
 }
 static MAXLAT: Mutex<Vec<(&'static str, u128, u32)>> = Mutex::new(Vec::new());
 fn note_latency(name: &'static str, d: Duration, attempt: u32) {
@@ -837,14 +834,9 @@ fn ioe_n(rpc: &str, s: Status) -> io::Error {
     );
     io::Error::from_raw_os_error(e)
 }
-fn ioe(s: Status) -> io::Error {
-    let e = errno_of(&s);
-    log_err(e, &format!("server: {} {}", s.code(), s.message()));
-    io::Error::from_raw_os_error(e)
-}
 /// BLOOM_RPC_TRACE=1 (diagnostic only): every outgoing RPC attempt carries `x-bloom-trace: <mount>-<seq>`; lines `bloom: TR ...` (<= 150 B) go to BLOOM_RPC_TRACE_FILE (a FIFO or a file outside the mount; never a file on the mount itself): RPC (id, method, FUSE op + pid in progress), COMMIT (entries of a CommitBlock), BATCHOPS (ops of a Batch), ATTR (size 0 / patched attribute replies handed to the kernel, with the id of the last RPC of the thread)
 static TR_SEQ: AtomicU64 = AtomicU64::new(0);
-thread_local! { static TR_LAST: std::cell::Cell<u64> = std::cell::Cell::new(0); }
+thread_local! { static TR_LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
 pub(crate) fn rpc_trace_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BLOOM_RPC_TRACE").is_some())
@@ -900,8 +892,13 @@ pub(crate) fn cur_desc() -> (&'static str, String) {
         (b.0, d)
     })
 }
-thread_local! { static CUR: std::cell::RefCell<(&'static str, String)> = std::cell::RefCell::new(("", String::new())); }
-pub(crate) struct OpGuard(&'static str, Instant, Option<phasetrace::Guard>);
+thread_local! { static CUR: std::cell::RefCell<(&'static str, String)> = const { std::cell::RefCell::new(("", String::new())) }; }
+pub(crate) struct OpGuard(
+    &'static str,
+    Instant,
+    #[allow(dead_code)] // held for its Drop: closes the op's phase-trace span
+    Option<phasetrace::Guard>,
+);
 /// root span of a FUSE op in the phase trace (BLOOM_PHASE_TRACE=1): the thread time of the op by phase below it
 fn op_span_name(op: &'static str) -> &'static str {
     match op {
@@ -1230,7 +1227,7 @@ pub fn h2_env(mut ep: Endpoint) -> Endpoint {
     if let Some(w) = sz("BLOOM_H2_CONN_WINDOW") {
         ep = ep.initial_connection_window_size(w);
     }
-    if std::env::var("BLOOM_H2_ADAPTIVE").map_or(false, |v| v == "1") {
+    if std::env::var("BLOOM_H2_ADAPTIVE").is_ok_and(|v| v == "1") {
         ep = ep.http2_adaptive_window(true);
     }
     ep
@@ -1513,10 +1510,10 @@ impl GrpcFs {
                         .filter(|(_, n)| {
                             n.wbuf
                                 .as_ref()
-                                .map_or(false, |w| w.since.elapsed() > Duration::from_millis(300))
+                                .is_some_and(|w| w.since.elapsed() > Duration::from_millis(300))
                                 || n.pend
                                     .as_ref()
-                                    .map_or(false, |p| p.since.elapsed() > Duration::from_millis(300))
+                                    .is_some_and(|p| p.since.elapsed() > Duration::from_millis(300))
                         })
                         .map(|(i, _)| *i)
                         .collect();
@@ -1562,7 +1559,7 @@ impl GrpcFs {
             Core::lock_start(&core);
         }
         Ok(GrpcFs {
-            rt,
+            _rt: rt,
             core,
             dirs: Default::default(),
             next_dh: AtomicU64::new(1),
@@ -1704,7 +1701,7 @@ impl Core {
                 }
                 // a transaction conflict the server marks x-retryable (not committed): idempotent ops are simply tried again, short bounded backoff
                 Err(s)
-                    if s.metadata().get("x-retryable").map_or(false, |v| v.as_bytes() == b"1")
+                    if s.metadata().get("x-retryable").is_some_and(|v| v.as_bytes() == b"1")
                         && idempotent_rpc(name)
                         && conflict_tries < 40 =>
                 {
@@ -1721,10 +1718,10 @@ impl Core {
                 Err(s)
                     if self.bat.cfg.nsop_retry
                         && namespace_rpc(name)
-                        && s.metadata().get("x-retryable").map_or(false, |v| v.as_bytes() == b"1")
+                        && s.metadata().get("x-retryable").is_some_and(|v| v.as_bytes() == b"1")
                         && s.metadata()
                             .get("x-outcome")
-                            .map_or(false, |v| v.as_bytes() == b"not-applied")
+                            .is_some_and(|v| v.as_bytes() == b"not-applied")
                         && conflict_tries < 40 =>
                 {
                     conflict_tries += 1;
@@ -1744,10 +1741,10 @@ impl Core {
                             || (name == "commit_block"
                                 && s.code() == tonic::Code::Unavailable
                                 && (s.message().contains("transient")
-                                    || (s.metadata().get("x-retryable").map_or(false, |v| v.as_bytes() == b"1")
+                                    || (s.metadata().get("x-retryable").is_some_and(|v| v.as_bytes() == b"1")
                                         && s.metadata()
                                             .get("x-outcome")
-                                            .map_or(false, |v| v.as_bytes() == b"not-applied")))))
+                                            .is_some_and(|v| v.as_bytes() == b"not-applied")))))
                         && attempt < 8 =>
                 {
                     // commit_block answered Unavailable with x-retryable=1 + x-outcome=not-applied (or 'chunk store transient failure'): the server's own object-store check failed (e.g. an object-store 503) before anything was applied, the same request is repeated with backoff (bounded: 8 tries, about 16 s)
@@ -1796,7 +1793,7 @@ impl Core {
     /// How long an xattr answer may be reused: the coherence rule of attributes (1 s by default, 0 = never with BLOOM_COHERENT=1/2: exact).
     fn xttl(&self) -> Duration {
         static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *OFF.get_or_init(|| std::env::var("BLOOM_XATTR_CACHE").map_or(false, |v| v == "0")) {
+        if *OFF.get_or_init(|| std::env::var("BLOOM_XATTR_CACHE").is_ok_and(|v| v == "0")) {
             return Duration::ZERO;
         } // BLOOM_XATTR_CACHE=0 turns the cache off (to measure what it saves)
         match self.coh.ttl_override() {
@@ -1967,7 +1964,7 @@ impl Core {
                 .lock()
                 .unpoison()
                 .get(&ino)
-                .map_or(false, |b| b.next == off && b.since.elapsed() < Duration::from_secs(2))
+                .is_some_and(|b| b.next == off && b.since.elapsed() < Duration::from_secs(2))
     }
     fn ra_note(&self, ino: u64, next: u64, extra: Option<(u64, Vec<u8>, bool)>) {
         if self.ra_kb == 0 {
@@ -2031,7 +2028,7 @@ impl Core {
             .lock()
             .unpoison()
             .get(&ino)
-            .map_or(false, |t| t.elapsed() < Duration::from_millis(1000));
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(1000));
         if fresh {
             // an attribute reply that showed a setuid/setgid bit since then wins over the memory
             let bits = self
@@ -2344,15 +2341,15 @@ impl Core {
         let n = g.entry(a.ino).or_default();
         if n.pend.is_some() || n.wbuf.is_some() || n.inflight > 0 || n.local_epoch > started {
             if let Some((cached, _)) = &n.attr {
-                return cached.clone();
+                return *cached;
             }
         }
-        n.attr = Some((a.clone(), Instant::now()));
+        n.attr = Some((a, Instant::now()));
         n.own_until = None;
         a
     }
     fn remember(&self, a: &pb::Attr) {
-        let _ = self.fresh_attr(a.clone(), self.now_epoch());
+        let _ = self.fresh_attr(*a, self.now_epoch());
     }
     /// Send buffered writes then the merged setattr of one inode. ENOENT is ignored (file was unlinked while open).
     /// Flush for an implicit trigger (read/getattr/setattr/timer/forget/...). With write-behind a failure is remembered on the inode and
@@ -2480,7 +2477,7 @@ impl Core {
                 ));
                 match self.plain_batch(&ops) {
                     Ok(results) => {
-                        if let Some(a) = results.last().and_then(|r| r.attr.clone()) {
+                        if let Some(a) = results.last().and_then(|r| r.attr) {
                             let mut g = self.nodes.lock().unpoison();
                             let n = g.entry(ino).or_default();
                             if n.pend.is_none() && n.wbuf.is_none() && n.inflight <= 1 {
@@ -2636,7 +2633,7 @@ impl GrpcFs {
         self.core.entry_of(e)
     }
     fn batch_entry(&self, a: &pb::Attr, ttl: Duration) -> Entry {
-        let mut a = a.clone();
+        let mut a = *a;
         self.core.out_attr("batch_entry", &mut a);
         Entry {
             inode: a.ino,
@@ -2840,7 +2837,7 @@ impl GrpcFs {
         if let Some(ws) = c.blk_written_size(inode).filter(|_| c.blk_has_staged(inode)) {
             let base = {
                 let g = c.nodes.lock().unpoison();
-                g.get(&inode).and_then(|n| n.attr.as_ref().map(|(a, _)| a.clone()))
+                g.get(&inode).and_then(|n| n.attr.as_ref().map(|(a, _)| *a))
             };
             let base = match base {
                 Some(a) => Some(a),
@@ -3010,11 +3007,11 @@ impl FileSystem for GrpcFs {
         if st.st_mode & libc::S_IFMT == libc::S_IFREG {
             if let Some(ps) = self
                 .core
-                .blk_pubsize(inode, st.st_ctime as i64 * 1_000_000_000 + st.st_ctime_nsec as i64)
+                .blk_pubsize(inode, st.st_ctime * 1_000_000_000 + st.st_ctime_nsec)
             {
                 if (st.st_size as u64) < ps {
                     st.st_size = ps as i64;
-                    st.st_blocks = ((ps + 511) / 512) as i64;
+                    st.st_blocks = ps.div_ceil(512) as i64;
                 }
             }
         }
@@ -3026,7 +3023,7 @@ impl FileSystem for GrpcFs {
             {
                 if (st.st_size as u64) < ws {
                     st.st_size = ws as i64;
-                    st.st_blocks = ((ws + 511) / 512) as i64;
+                    st.st_blocks = ws.div_ceil(512) as i64;
                 }
             }
         }
@@ -3063,7 +3060,7 @@ impl FileSystem for GrpcFs {
         if self.core.bat.cfg.hidden && self.core.bat_is_orphan(inode) {
             st.st_nlink = 0;
         }
-        let ttl = Self::nl_ttl(st.st_nlink as u32, st.st_mode as u32, ttl);
+        let ttl = Self::nl_ttl(st.st_nlink as u32, st.st_mode, ttl);
         Ok((st, ttl))
     }
     fn setattr(
@@ -3090,7 +3087,7 @@ impl FileSystem for GrpcFs {
         c.blk_forget_ctime(inode);
         c.blk_note_own_change(inode);
         if valid.contains(SetattrValid::MTIME) {
-            c.blk_note_mtime(inode, attr.st_mtime as i64 * 1_000_000_000 + attr.st_mtime_nsec as i64);
+            c.blk_note_mtime(inode, attr.st_mtime * 1_000_000_000 + attr.st_mtime_nsec);
         }
         // KILLPRIV_V2: chown / truncate by another user clears setuid/setgid; the kernel leaves that to us
         c.kp_forget(inode); // an own chmod / chown / truncate / times change: the mode may have changed
@@ -3102,7 +3099,7 @@ impl FileSystem for GrpcFs {
             && (valid - (SetattrValid::UID | SetattrValid::GID | SetattrValid::KILL_SUIDGID)).is_empty()
             && !valid.is_empty()
         {
-            if let Some((a, _)) = c.nodes.lock().unpoison().get(&inode).and_then(|n| n.attr.clone()) {
+            if let Some((a, _)) = c.nodes.lock().unpoison().get(&inode).and_then(|n| n.attr) {
                 let uid_ok = !valid.contains(SetattrValid::UID) || attr.st_uid == a.uid;
                 let gid_ok = !valid.contains(SetattrValid::GID) || attr.st_gid == a.gid;
                 if uid_ok && gid_ok && a.mode & 0o6000 == 0 {
@@ -3124,8 +3121,8 @@ impl FileSystem for GrpcFs {
         if valid.contains(SetattrValid::SIZE) {
             mask |= 8;
         }
-        let mut atime_ns = attr.st_atime * 1_000_000_000 + attr.st_atime_nsec as i64;
-        let mut mtime_ns = attr.st_mtime * 1_000_000_000 + attr.st_mtime_nsec as i64;
+        let mut atime_ns = attr.st_atime * 1_000_000_000 + attr.st_atime_nsec;
+        let mut mtime_ns = attr.st_mtime * 1_000_000_000 + attr.st_mtime_nsec;
         if valid.contains(SetattrValid::ATIME) {
             mask |= 16;
         }
@@ -3432,7 +3429,7 @@ impl FileSystem for GrpcFs {
                     if ctime_trace() {
                         eprintln!(
                             "bloom: CTIME op=link ino={inode} -> {newparent}/{nm} ctime_ns={}",
-                            e.attr.st_ctime as i64 * 1_000_000_000 + e.attr.st_ctime_nsec as i64
+                            e.attr.st_ctime * 1_000_000_000 + e.attr.st_ctime_nsec
                         );
                     }
                     return Ok(e);
@@ -4165,15 +4162,16 @@ impl FileSystem for GrpcFs {
         if _kp {
             self.core.kill_suidgid(&ctx, inode)?;
         }
-        let t_in = Instant::now();
+        let _t_in = Instant::now();
         let t_in_ms = T0.get_or_init(Instant::now).elapsed().as_millis() as u64;
         let mut buf = vec![0u8; size as usize];
         r.read_exact(&mut buf)?;
         let c = &self.core;
-        if {
+        let res = {
             let _p = phasetrace::span("stream_write");
             c.stream_write(&ctx, inode, offset, &buf, append)?
-        } {
+        };
+        if res {
             return Ok(size as usize);
         }
         if c.opt.batch {
@@ -4192,7 +4190,7 @@ impl FileSystem for GrpcFs {
                 let mut g = c.nodes.lock().unpoison();
                 if let Some(n) = g.get_mut(&inode) {
                     if let Some((a, t)) = n.attr.as_mut() {
-                        let cont = n.wbuf.as_ref().map_or(true, |w| {
+                        let cont = n.wbuf.as_ref().is_none_or(|w| {
                             w.off + w.data.len() as u64 == offset && w.data.len() + buf.len() <= (1 << 20)
                         });
                         if cont {
@@ -4340,9 +4338,7 @@ impl FileSystem for GrpcFs {
                 }
             }
             libc::SEEK_HOLE => {
-                if offset < size {
-                    Ok(size)
-                } else if offset == size {
+                if offset <= size {
                     Ok(size)
                 } else {
                     Err(io::Error::from_raw_os_error(libc::ENXIO))
@@ -4589,7 +4585,7 @@ impl FileSystem for GrpcFs {
         let mut seen: Vec<&pb::DirEntry> = Vec::new(); // the names handed to the kernel (it may open them without a lookup): their paths, under ONE lock below
         let r = (|| -> io::Result<()> {
             for (i, e) in list.iter().enumerate().skip((offset as usize).saturating_sub(2)) {
-                let mut attr = self.core.fresh_attr(e.attr.clone().unwrap_or_default(), 0);
+                let mut attr = self.core.fresh_attr(e.attr.unwrap_or_default(), 0);
                 self.core.out_attr("readdirplus", &mut attr);
                 let ent = Entry {
                     inode: e.ino,

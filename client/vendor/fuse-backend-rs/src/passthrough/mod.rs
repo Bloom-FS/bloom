@@ -239,7 +239,7 @@ impl InodeMap {
             .cloned()
     }
 
-    fn get_map_mut(&self) -> RwLockWriteGuard<InodeStore> {
+    fn get_map_mut(&self) -> RwLockWriteGuard<'_, InodeStore> {
         // Do not expect poisoned lock here, so safe to unwrap().
         self.inodes.write().unwrap()
     }
@@ -276,11 +276,11 @@ impl HandleData {
         &self.file
     }
 
-    fn get_file_mut(&self) -> (MutexGuard<()>, &File) {
+    fn get_file_mut(&self) -> (MutexGuard<'_, ()>, &File) {
         (self.lock.lock().unwrap(), &self.file)
     }
 
-    fn borrow_fd(&self) -> BorrowedFd {
+    fn borrow_fd(&self) -> BorrowedFd<'_> {
         self.file.as_fd()
     }
 
@@ -707,10 +707,9 @@ impl<S: BitmapSlice + Send + Sync> PassthroughFs<S> {
 
                     if inode > VFS_MAX_INO {
                         error!("fuse: max inode number reached: {}", VFS_MAX_INO);
-                        return Err(io::Error::new(
-                            io::ErrorKind::Other,
-                            format!("max inode number reached: {VFS_MAX_INO}"),
-                        ));
+                        return Err(io::Error::other(format!(
+                            "max inode number reached: {VFS_MAX_INO}"
+                        )));
                     }
 
                     InodeMap::insert_locked(
@@ -1231,7 +1230,7 @@ mod tests {
         let fname = CString::new("testfile").unwrap();
         let args = CreateIn {
             flags: libc::O_WRONLY as u32,
-            mode: 0644,
+            mode: 0o644,
             umask: 0,
             fuse_flags: 0,
         };
@@ -1377,7 +1376,7 @@ mod tests {
             let inode_store = fs.inode_map.get_map_mut();
             let inode_data = inode_store.get(&entry.inode).unwrap();
             assert!(inode_store.inode_by_id(&inode_data.id).is_some());
-            let id = inode_data.id.clone();
+            let id = inode_data.id;
             drop(inode_store);
 
             fs.forget(&ctx, entry.inode, 1);

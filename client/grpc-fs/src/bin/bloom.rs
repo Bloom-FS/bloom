@@ -643,7 +643,7 @@ fn lines_hint(lines: bool, union: bool, conflicts: &[pb::Conflict]) -> Option<St
             .filter(|c| {
                 c.reason.starts_with("both modified lines")
                     && c.reason.contains("base ")
-                    && c.reason.split(" / ").next().map_or(false, |b| b.contains("(none)"))
+                    && c.reason.split(" / ").next().is_some_and(|b| b.contains("(none)"))
             })
             .count();
         if n == 0 {
@@ -665,7 +665,7 @@ fn lines_hint(lines: bool, union: bool, conflicts: &[pb::Conflict]) -> Option<St
             .unwrap_or(p)
             .rsplit_once('.')
             .map(|(_, e)| e.to_ascii_lowercase());
-        !ext.map_or(false, |e| BIN.contains(&e.as_str()))
+        !ext.is_some_and(|e| BIN.contains(&e.as_str()))
     };
     const LINE_MERGEABLE: &[&str] = &["both modified", "both changed", "delete vs modify"];
     let n = conflicts
@@ -1336,7 +1336,7 @@ fn tag_preflight(volume: &str, rf: &str, flush_dir: Option<&str>, strict: bool) 
             eprintln!("bloom: NOT tagging (--strict): {warned} local mount(s) of the branch may still buffer data");
             std::process::exit(7);
         }
-        return flush_dir.is_some();
+        flush_dir.is_some()
     }
     #[cfg(not(feature = "fuse"))]
     {
@@ -1377,7 +1377,7 @@ async fn run(a: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     match a[5].as_str() {
         "list" => {
             let r = c.list_branches(pb::ListBranchesReq { ctx }).await?.into_inner();
-            println!("{:<24} {:<10} {}", "BRANCH", "BASE", "STATE");
+            println!("{:<24} {:<10} STATE", "BRANCH", "BASE");
             for b in &r.branches {
                 println!(
                     "{:<24} {:<10} {}",
@@ -1517,11 +1517,11 @@ async fn run(a: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     Err(st) => {
                         let busy = st.code() == tonic::Code::Unavailable
-                            && st.metadata().get("x-retryable").map_or(false, |v| v.as_bytes() == b"1")
+                            && st.metadata().get("x-retryable").is_some_and(|v| v.as_bytes() == b"1")
                             && st
                                 .metadata()
                                 .get("x-outcome")
-                                .map_or(true, |v| v.as_bytes() != b"unknown");
+                                .is_none_or(|v| v.as_bytes() != b"unknown");
                         if busy && attempt + 1 < max {
                             attempt += 1;
                             eprintln!(
@@ -1588,7 +1588,7 @@ async fn run(a: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     .collect();
                 println!("[{}]", rows.join(","));
             } else {
-                println!("{:<24} {:<10} {:<21} {}", "NAME", "COMMIT", "TIME", "MESSAGE");
+                println!("{:<24} {:<10} {:<21} MESSAGE", "NAME", "COMMIT", "TIME");
                 for t in &r.tags {
                     println!(
                         "{:<24} {:<10} {:<21} {}",
@@ -1684,8 +1684,8 @@ async fn run(a: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 println!(
-                    "{:<24} {:<12} {:<21} {}",
-                    "DELETED BRANCH", "HEAD LAYER", "DELETED", "GRACE LEFT"
+                    "{:<24} {:<12} {:<21} GRACE LEFT",
+                    "DELETED BRANCH", "HEAD LAYER", "DELETED"
                 );
                 for d in &r.dead_branches {
                     println!(

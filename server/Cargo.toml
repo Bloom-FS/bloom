@@ -20,6 +20,12 @@ panic = "deny"
 unreachable = "deny"
 todo = "deny"
 unimplemented = "deny"
+# Style lints left off on purpose: errors are mostly tonic::Status (176 bytes, the norm in gRPC code; boxing them would change every
+# signature for nothing measurable), and a few internal functions take many parameters or nested types that a wrapper type would
+# only rename.
+result_large_err = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
 
 [workspace.dependencies]
 # Internal crates: a path for the workspace build and a version for crates.io (cargo publish strips the path).
@@ -28,7 +34,6 @@ bloom-fs-store = { path = "store", version = "1.0.0" }
 bloom-fs-core = { path = "core", version = "1.0.0" }
 tracing = "0.1.44"
 prometheus-client = "0.24.0"
-prost = "0.13.5"
 apache-avro = { version = "0.21", default-features = false }
 
 [profile.dev]

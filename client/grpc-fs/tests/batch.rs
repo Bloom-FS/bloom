@@ -164,7 +164,7 @@ struct Fs {
 struct Fake(Arc<Mutex<Fs>>);
 /// the volume "gone" does not exist: like the server, the calls that do not create a volume answer NotFound "no such volume" (x-errno 2, x-outcome not-applied)
 fn gone(ctx: &Option<pb::Ctx>) -> Result<(), Status> {
-    if ctx.as_ref().map_or(true, |c| c.volume != "gone") {
+    if ctx.as_ref().is_none_or(|c| c.volume != "gone") {
         return Ok(());
     }
     let mut s = Status::not_found("no such volume");
@@ -226,7 +226,7 @@ impl Fs {
         if !self.lag_model || self.req_no % 2 == 1 {
             return (self.data.get(&ino).cloned(), self.cur_version);
         } // replica A: always current
-        if min > self.b_version || self.req_no % 9 == 0 {
+        if min > self.b_version || self.req_no.is_multiple_of(9) {
             self.b_version = self.cur_version;
             self.b_data = self.data.clone();
         }
@@ -251,7 +251,7 @@ impl Fs {
     fn is_dir(&self, ino: u64) -> bool {
         self.attrs
             .get(&ino)
-            .map_or(false, |a| a.mode & libc::S_IFMT == libc::S_IFDIR)
+            .is_some_and(|a| a.mode & libc::S_IFMT == libc::S_IFDIR)
     }
     fn drop_inode(&mut self, ino: u64) {
         self.attrs.remove(&ino);
@@ -293,10 +293,8 @@ impl Fs {
             match (self.is_dir(ino), self.is_dir(d)) {
                 (false, true) => return Err(libc::EISDIR),
                 (true, false) => return Err(libc::ENOTDIR),
-                (true, true) => {
-                    if self.ents.keys().any(|k| k.0 == d) {
-                        return Err(libc::ENOTEMPTY);
-                    }
+                (true, true) if self.ents.keys().any(|k| k.0 == d) => {
+                    return Err(libc::ENOTEMPTY);
                 }
                 _ => {}
             }
@@ -344,7 +342,7 @@ impl Fs {
                         return Err(libc::EPERM);
                     }
                     a.nlink += 1;
-                    let a = a.clone();
+                    let a = *a;
                     self.ents.insert((l.new_parent, l.new_name.clone()), l.ino);
                     Ok(a)
                 }
@@ -372,7 +370,7 @@ impl Fs {
                         self.data.insert(c.ino, c.data.clone());
                     }
                     self.ents.insert((c.parent, c.name.clone()), c.ino);
-                    self.attrs.insert(c.ino, a.clone());
+                    self.attrs.insert(c.ino, a);
                     Ok(a)
                 }
                 BOp::Write(w) => {
@@ -384,7 +382,7 @@ impl Fs {
                     d[w.offset as usize..end].copy_from_slice(&w.data);
                     let a = self.attrs.get_mut(&w.ino).unwrap();
                     a.size = d.len() as u64;
-                    Ok(a.clone())
+                    Ok(*a)
                 }
                 BOp::Setattr(s) => {
                     let a = self.attrs.get_mut(&s.ino).ok_or(libc::ENOENT)?;
@@ -400,7 +398,7 @@ impl Fs {
                     if s.mask & 8 != 0 {
                         a.size = s.size;
                         self.data.get_mut(&s.ino).unwrap().resize(s.size as usize, 0);
-                        let keep = (s.size + 29_999) / 30_000;
+                        let keep = s.size.div_ceil(30_000);
                         let ino = s.ino;
                         self.cs_ptr.retain(|k, _| k.0 != ino || k.1 < keep);
                     } // a server truncate drops the pointer rows beyond the new size
@@ -410,7 +408,7 @@ impl Fs {
                     if s.mask & 32 != 0 {
                         a.mtime_ns = s.mtime_ns;
                     }
-                    Ok(a.clone())
+                    Ok(*a)
                 }
                 BOp::Unlink(n) => {
                     self.do_unlink(n.parent, &n.name)?;
@@ -566,7 +564,7 @@ impl BloomFs for Fake {
         g.next_ino = ino;
         let mut a = mk_attr(ino, r.mode);
         a.rdev = r.rdev;
-        g.attrs.insert(ino, a.clone());
+        g.attrs.insert(ino, a);
         g.data.insert(ino, vec![]);
         g.ents.insert((r.parent, r.name), ino);
         Ok(Response::new(pb::Entry {
@@ -595,7 +593,7 @@ impl BloomFs for Fake {
             return Err(st(libc::EPERM, tonic::Code::PermissionDenied));
         }
         a.nlink += 1;
-        let a = a.clone();
+        let a = *a;
         g.ents.insert((r.new_parent, r.new_name), r.ino);
         Ok(Response::new(pb::Entry {
             ino: r.ino,
@@ -703,7 +701,7 @@ impl BloomFs for Fake {
             }
         }
         if r.mask & 8 != 0 {
-            let keep = (r.size + 29_999) / 30_000;
+            let keep = r.size.div_ceil(30_000);
             let ino = r.ino;
             g.cs_ptr.retain(|k, _| k.0 != ino || k.1 < keep);
         }
@@ -727,7 +725,7 @@ impl BloomFs for Fake {
             a.mtime_ns = r.mtime_ns;
         }
         {
-            let a = a.clone();
+            let a = *a;
             Ok(g.stamp(Response::new(a), true, None))
         }
     }
@@ -793,14 +791,14 @@ impl BloomFs for Fake {
         if g.lag_model {
             // a Batch served by the lagging replica B checks its inode numbers against the counter AS B KNOWS IT; B refreshes only when the request asks for a newer version
             g.req_no += 1;
-            let on_b = g.force_b || g.req_no % 2 == 0;
+            let on_b = g.force_b || g.req_no.is_multiple_of(2);
             g.force_b = false;
             if on_b {
                 // replica B reads AT the token version when the token is newer than its own (it reads at version min), or at the current version on its periodic refresh
                 let mut v = g.b_version;
                 if min_req > g.b_version {
                     v = min_req;
-                } else if g.req_no % 9 == 0 {
+                } else if g.req_no.is_multiple_of(9) {
                     v = g.cur_version;
                 }
                 if v != g.b_version {
@@ -877,7 +875,7 @@ impl BloomFs for Fake {
             // the same seq with a DIFFERENT op list is refused (a consumed seq must never be reused for other work); the same list is a replay
             if g.seq_ops
                 .get(&(r.client_id.clone(), r.batch_seq))
-                .map_or(false, |h| *h != format!("{:?}", r.ops))
+                .is_some_and(|h| *h != format!("{:?}", r.ops))
             {
                 g.seq_reuse_refusals += 1;
                 let mut s = Status::new(
@@ -948,7 +946,7 @@ impl BloomFs for Fake {
         g.next_ino += 1;
         let ino = g.next_ino;
         let a = mk_attr(ino, libc::S_IFREG | r.mode);
-        g.attrs.insert(ino, a.clone());
+        g.attrs.insert(ino, a);
         g.data.insert(ino, vec![]);
         g.ents.insert((r.parent, r.name), ino);
         Ok(g.stamp(
@@ -976,7 +974,7 @@ impl BloomFs for Fake {
         g.next_ino += 1;
         let ino = g.next_ino;
         let a = mk_attr(ino, libc::S_IFDIR | r.mode);
-        g.attrs.insert(ino, a.clone());
+        g.attrs.insert(ino, a);
         g.data.insert(ino, vec![]);
         g.ents.insert((r.parent, r.name), ino);
         Ok(Response::new(pb::Entry {
@@ -1162,7 +1160,7 @@ impl BloomFs for Fake {
         {
             let ent = pb::Entry {
                 ino,
-                attr: Some(g.attrs[&ino].clone()),
+                attr: Some(g.attrs[&ino]),
                 generation: g.attrs[&ino].generation,
                 attr_ttl_ms: 1000,
                 entry_ttl_ms: 1000,
@@ -1218,7 +1216,7 @@ impl BloomFs for Fake {
                         8
                     },
                     attr: Some({
-                        let mut a = g.attrs[v].clone();
+                        let mut a = g.attrs[v];
                         if g.readdir_zero_size && a.mode & libc::S_IFMT == libc::S_IFREG {
                             a.size = 0;
                         }
@@ -1601,9 +1599,10 @@ impl BloomFs for Fake {
                 return Err(st(libc::EINVAL, tonic::Code::InvalidArgument));
             }
             let key = format!("/vol/{}", bloom_fs::direct::hex(&e.sha256));
-            let ex = g.cs_store.as_ref().map_or(false, |s| {
-                s.lock().unwrap().get(&key).map_or(false, |o| o.len() as u32 == e.len)
-            });
+            let ex = g
+                .cs_store
+                .as_ref()
+                .is_some_and(|s| s.lock().unwrap().get(&key).is_some_and(|o| o.len() as u32 == e.len));
             t.push(pb::UploadTarget {
                 sha256: e.sha256.clone(),
                 exists: ex,
@@ -1635,9 +1634,10 @@ impl BloomFs for Fake {
         let mut missing = vec![];
         for e in &r.extents {
             let key = format!("/vol/{}", bloom_fs::direct::hex(&e.sha256));
-            let ok = g.cs_store.as_ref().map_or(false, |s| {
-                s.lock().unwrap().get(&key).map_or(false, |o| o.len() as u32 == e.len)
-            });
+            let ok = g
+                .cs_store
+                .as_ref()
+                .is_some_and(|s| s.lock().unwrap().get(&key).is_some_and(|o| o.len() as u32 == e.len));
             if !ok
                 || (g.cs_missing_once && missing.is_empty() && {
                     g.cs_missing_once = false;
@@ -1708,9 +1708,10 @@ impl BloomFs for Fake {
             return Err(st(libc::EINVAL, tonic::Code::InvalidArgument));
         }
         let key = format!("/vol/{}", bloom_fs::direct::hex(&b.sha256));
-        let present = g.cs_store.as_ref().map_or(false, |s| {
-            s.lock().unwrap().get(&key).map_or(false, |o| o.len() as u32 == b.len)
-        });
+        let present = g
+            .cs_store
+            .as_ref()
+            .is_some_and(|s| s.lock().unwrap().get(&key).is_some_and(|o| o.len() as u32 == b.len));
         if !present
             || (g.blk_missing_once && {
                 g.blk_missing_once = false;
@@ -1727,7 +1728,7 @@ impl BloomFs for Fake {
         let mut res = vec![];
         let mut rows = 0u32;
         for (i, e) in r.entries.iter().enumerate() {
-            let nch = ((e.len as u64 + 29_999) / 30_000) as usize;
+            let nch = (e.len as u64).div_ceil(30_000) as usize;
             if e.len == 0 || e.chunk_crc32c.len() != nch || e.block_off as u64 + e.len as u64 > b.len as u64 {
                 g.blk_violations.push(format!(
                     "entry {i}: bad shape len {} off {} crcs {} block {}",
@@ -1772,7 +1773,7 @@ impl BloomFs for Fake {
                 let cur = g.attrs[&e.ino].ctime_ns;
                 if cur != e.expect_ctime_ns {
                     let same_rows = (0..nch).all(|k| {
-                        g.cs_ptr.get(&(e.ino, e.first_chunk + k as u64)).map_or(false, |r| {
+                        g.cs_ptr.get(&(e.ino, e.first_chunk + k as u64)).is_some_and(|r| {
                             r.0 == b.sha256 && r.2 == e.block_off + k as u32 * 30_000 && r.4 == e.chunk_crc32c[k]
                         })
                     });
@@ -1914,7 +1915,7 @@ impl BloomFs for Fake {
                 });
                 continue;
             } // the real server: a file bigger than the caller's limit gets an INCOMPLETE plan
-            let last = (size + 29_999) / 30_000;
+            let last = size.div_ceil(30_000);
             let mut segs: Vec<pb::Segment> = vec![];
             let mut k = 0u64;
             while k < last {
@@ -1982,7 +1983,7 @@ impl BloomFs for Fake {
         }
         let size = g.attrs.get(&r.ino).map_or(0, |a| a.size);
         let end = (r.offset + r.len).min(size);
-        let (first, last) = (r.offset / 30000, (end + 29999) / 30000);
+        let (first, last) = (r.offset / 30000, end.div_ceil(30000));
         let mut segs: Vec<pb::Segment> = vec![];
         let mut k = first;
         while k < last {
@@ -2123,7 +2124,7 @@ impl BloomFs for Fake {
         let len = r.data.len() as u64;
         Ok(g.stamp(
             Response::new(pb::WriteBlocksResp {
-                chunks: ((len + 29_999) / 30_000) as u32,
+                chunks: len.div_ceil(30_000) as u32,
                 bytes: len,
             }),
             true,
@@ -2188,7 +2189,7 @@ impl BloomFs for Fake {
 }
 
 // ------------------------------------------------------------------ harness
-thread_local! { static KP_WRITES: std::cell::Cell<bool> = std::cell::Cell::new(false); } // the kernel flags the writes of a non-root writer with KILL_SUIDGID: H::write passes it on
+thread_local! { static KP_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; } // the kernel flags the writes of a non-root writer with KILL_SUIDGID: H::write passes it on
 struct H {
     cfgc: Config,
     opt: Opt,
@@ -2303,7 +2304,7 @@ impl H {
         // create + close, like an application does it
         let e = self
             .fs
-            .create(ctx(), parent, &cs(n), 0o644, false, 0, 0o022, Extensions::default())
+            .create(ctx(), parent, &cs(n), 0o644, false, 0, 0o022, Extensions)
             .map(|r| r.0)?;
         self.fs.release(ctx(), e.inode, 0, 0, true, false, None).unwrap();
         self.fgt(e.inode);
@@ -2316,9 +2317,7 @@ impl H {
         self.fs.release(ctx(), ino, 0, 0, true, false, None).unwrap();
     }
     fn mkdir(&self, parent: u64, n: &str) -> io::Result<Entry> {
-        let r = self
-            .fs
-            .mkdir(ctx(), parent, &cs(n), 0o755, 0o022, Extensions::default());
+        let r = self.fs.mkdir(ctx(), parent, &cs(n), 0o755, 0o022, Extensions);
         if let Ok(e) = &r {
             self.fgt(e.inode);
         }
@@ -2650,10 +2649,7 @@ fn failed_batch_reports_errno_at_barrier_and_blocks_new_ops_until_then() {
         libc::ENOSPC,
         "no further acknowledged ops until reported"
     );
-    assert_eq!(
-        err(h.fs.mkdir(ctx(), 1, &cs("m"), 0o755, 0, Extensions::default())),
-        libc::ENOSPC
-    );
+    assert_eq!(err(h.fs.mkdir(ctx(), 1, &cs("m"), 0o755, 0, Extensions)), libc::ENOSPC);
     assert_eq!(err(h.fsync()), libc::ENOSPC, "reported at the barrier");
     h.fsync().unwrap(); // reported once
     h.create(1, "d").unwrap(); // accepted again
@@ -2698,7 +2694,7 @@ fn ino_range_refill_when_half_used_and_unique() {
     u.dedup();
     assert_eq!(u.len(), 30);
     let reserves = h.rpcs().iter().filter(|r| *r == "reserve_inos").count();
-    assert!(reserves >= 4 && reserves <= 8, "refilled in steps of 8, got {reserves}");
+    assert!((4..=8).contains(&reserves), "refilled in steps of 8, got {reserves}");
     h.fsync().unwrap();
     assert_eq!(h.srv.lock().unwrap().ents.len(), 30 + 3);
 }
@@ -2774,9 +2770,7 @@ fn timer_flushes_without_a_barrier() {
 #[test]
 fn symlink_and_readlink_from_overlay() {
     let h = setup(quiet());
-    let e =
-        h.fs.symlink(ctx(), &cs("target/x"), 1, &cs("ln"), Extensions::default())
-            .unwrap();
+    let e = h.fs.symlink(ctx(), &cs("target/x"), 1, &cs("ln"), Extensions).unwrap();
     assert_eq!(h.fs.readlink(ctx(), e.inode).unwrap(), b"target/x");
     assert_eq!(e.attr.st_size, 8);
     h.fsync().unwrap();
@@ -3008,9 +3002,7 @@ fn model_run(seed: u64, nops: usize) {
                     m.add(&d, &nm, M::Dir(BTreeMap::new()));
                 } else if r >= 80 {
                     let tgt = format!("t{}", rng.below(1000));
-                    let e =
-                        h.fs.symlink(ctx(), &cs(&tgt), dirino, &cs(&nm), Extensions::default())
-                            .unwrap();
+                    let e = h.fs.symlink(ctx(), &cs(&tgt), dirino, &cs(&nm), Extensions).unwrap();
                     assert_eq!(e.attr.st_size, tgt.len() as i64);
                     h.fgt(e.inode);
                     m.add(&d, &nm, M::Link(tgt));
@@ -3307,9 +3299,7 @@ fn generation_of_local_nodes_matches_the_servers_so_the_kernel_never_sees_a_reus
     let h = setup(quiet());
     let d = h.mkdir(1, "d").unwrap();
     let f = h.create(d.inode, "f").unwrap();
-    let l =
-        h.fs.symlink(ctx(), &cs("x"), d.inode, &cs("l"), Extensions::default())
-            .unwrap();
+    let l = h.fs.symlink(ctx(), &cs("x"), d.inode, &cs("l"), Extensions).unwrap();
     let before = [d.generation, f.generation, l.generation];
     // overlay lookup, and server lookup after the flush, must report the same generation
     assert_eq!(h.lookup(1, "d").unwrap().generation, d.generation);
@@ -3433,7 +3423,7 @@ fn two_handles_both_must_close() {
 fn unlink_of_an_open_unflushed_file_is_not_dropped() {
     let h = setup(quiet());
     let (e, _, _) =
-        h.fs.create(ctx(), 1, &cs("tmp"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("tmp"), 0o644, false, 0, 0o022, Extensions)
             .unwrap(); // still open
     h.write(e.inode, 0, b"abc");
     h.fs.unlink(ctx(), 1, &cs("tmp")).unwrap();
@@ -3598,7 +3588,7 @@ fn two_mounts_of_one_branch_keep_separate_batch_seqs() {
     let b = h.second_client(None);
     let e1 = h.create(1, "from-a").unwrap();
     let e2 = b
-        .create(ctx(), 1, &cs("from-b"), 0o644, false, 0, 0o022, Extensions::default())
+        .create(ctx(), 1, &cs("from-b"), 0o644, false, 0, 0o022, Extensions)
         .unwrap()
         .0;
     assert_ne!(e1.inode, e2.inode, "disjoint ino ranges");
@@ -4759,7 +4749,7 @@ fn n_writes(h: &H) -> usize {
 fn write_behind_coalesces_contiguous_writes_until_flush() {
     let h = wb_h();
     let e =
-        h.fs.create(ctx(), 1, &cs("wb"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("wb"), 0o644, false, 0, 0o022, Extensions)
             .unwrap();
     let ino = e.0.inode;
     for i in 0..10u64 {
@@ -4774,7 +4764,7 @@ fn write_behind_coalesces_contiguous_writes_until_flush() {
 fn write_behind_error_surfaces_at_close_and_fsync_not_at_write() {
     let h = wb_h();
     let ino =
-        h.fs.create(ctx(), 1, &cs("wbe"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("wbe"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0
             .inode;
@@ -4813,7 +4803,7 @@ fn write_behind_error_surfaces_at_close_and_fsync_not_at_write() {
 fn write_behind_timer_flushes_within_about_300ms_and_rename_flushes_first() {
     let h = wb_h();
     let ino =
-        h.fs.create(ctx(), 1, &cs("wbt"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("wbt"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0
             .inode;
@@ -4825,7 +4815,7 @@ fn write_behind_timer_flushes_within_about_300ms_and_rename_flushes_first() {
         "timer made it visible without any close"
     );
     let ino2 =
-        h.fs.create(ctx(), 1, &cs("wbr"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("wbr"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0
             .inode;
@@ -4862,14 +4852,14 @@ fn two_devices_in_one_process_have_independent_options_and_both_are_flushed_at_e
     work.write(w.inode, 0, b"in the batch queue");
     let s = shared
         .fs
-        .create(ctx(), 1, &cs("sf"), 0o644, false, 0, 0o022, Extensions::default())
+        .create(ctx(), 1, &cs("sf"), 0o644, false, 0, 0o022, Extensions)
         .unwrap()
         .0
         .inode;
     shared.write(s, 0, b"buffered");
     assert!(work.srv.lock().unwrap().batches.is_empty(), "work: nothing sent yet");
     assert!(
-        shared.srv.lock().unwrap().data.get(&s).map_or(true, |d| d.is_empty()),
+        shared.srv.lock().unwrap().data.get(&s).is_none_or(|d| d.is_empty()),
         "shared: nothing sent yet"
     );
     bloom_fs::flush_all_devices(); // = process exit / poweroff
@@ -4904,7 +4894,7 @@ fn coherence_state_is_per_device() {
     let work = setup_with(quiet(), Opt::default());
     let f = shared
         .fs
-        .create(ctx(), 1, &cs("m"), 0o644, false, 0, 0o022, Extensions::default())
+        .create(ctx(), 1, &cs("m"), 0o644, false, 0, 0o022, Extensions)
         .unwrap();
     assert!(
         f.2.contains(bloom_fs::fsapi::OpenOptions::DIRECT_IO),
@@ -4912,7 +4902,7 @@ fn coherence_state_is_per_device() {
     );
     let g = work
         .fs
-        .create(ctx(), 1, &cs("m"), 0o644, false, 0, 0o022, Extensions::default())
+        .create(ctx(), 1, &cs("m"), 0o644, false, 0, 0o022, Extensions)
         .unwrap();
     assert!(
         !g.2.contains(bloom_fs::fsapi::OpenOptions::DIRECT_IO),
@@ -5221,7 +5211,7 @@ fn rename_exchange_and_whiteout_on_a_server_that_does_not_know_them_are_einval_n
             "batch={batch}: WHITEOUT"
         );
         h.fs.rename(ctx(), 1, &cs("a"), 1, &cs("d"), 1).unwrap();
-        assert_eq!(h.lookup(1, "d").unwrap().inode != 0, true);
+        assert!(h.lookup(1, "d").unwrap().inode != 0);
     }
 }
 
@@ -5619,9 +5609,7 @@ fn invalid_utf8_names_round_trip_through_the_private_use_escape() {
             },
         );
         let raw = std::ffi::CString::new(&b"caf\xE9.txt"[..]).unwrap();
-        let (e, _, _) =
-            h.fs.create(ctx(), 1, &raw, 0o644, false, 0, 0o022, Extensions::default())
-                .unwrap();
+        let (e, _, _) = h.fs.create(ctx(), 1, &raw, 0o644, false, 0, 0o022, Extensions).unwrap();
         h.fs.release(ctx(), e.inode, 0, 0, true, false, None).unwrap();
         h.fsync().unwrap();
         assert!(
@@ -5647,7 +5635,7 @@ fn invalid_utf8_names_round_trip_through_the_private_use_escape() {
         h.fs.unlink(ctx(), 1, &raw).unwrap();
         let bad = std::ffi::CString::new("x\u{F7E9}".as_bytes()).unwrap();
         assert_eq!(
-            h.fs.create(ctx(), 1, &bad, 0o644, false, 0, 0o022, Extensions::default())
+            h.fs.create(ctx(), 1, &bad, 0o644, false, 0, 0o022, Extensions)
                 .err()
                 .and_then(|e| e.raw_os_error()),
             Some(libc::EILSEQ)
@@ -5715,28 +5703,12 @@ fn mknod_special_nodes_and_hard_links_use_the_new_rpcs() {
         let f = h.create(1, "orig").unwrap();
         h.write(f.inode, 0, b"data");
         let fifo =
-            h.fs.mknod(
-                ctx(),
-                1,
-                &cs("ff"),
-                libc::S_IFIFO | 0o644,
-                0,
-                0o022,
-                Extensions::default(),
-            )
-            .unwrap();
+            h.fs.mknod(ctx(), 1, &cs("ff"), libc::S_IFIFO | 0o644, 0, 0o022, Extensions)
+                .unwrap();
         assert_eq!(fifo.attr.st_mode & libc::S_IFMT, libc::S_IFIFO, "batch={batch}");
         let dev =
-            h.fs.mknod(
-                ctx(),
-                1,
-                &cs("dd"),
-                libc::S_IFCHR | 0o600,
-                0x0103,
-                0o022,
-                Extensions::default(),
-            )
-            .unwrap();
+            h.fs.mknod(ctx(), 1, &cs("dd"), libc::S_IFCHR | 0o600, 0x0103, 0o022, Extensions)
+                .unwrap();
         assert_eq!(
             (dev.attr.st_mode & libc::S_IFMT, dev.attr.st_rdev),
             (libc::S_IFCHR, 0x0103)
@@ -5827,33 +5799,23 @@ fn a_mount_on_a_read_only_commit_ref_refuses_mutations_at_once_and_still_reads()
         let rpcs0 = h.srv.lock().unwrap().rpcs.len();
         let e = |r: io::Result<()>| r.err().and_then(|e| e.raw_os_error());
         assert_eq!(
+            e(ro.create(ctx(), 1, &cs("x"), 0o644, false, 0, 0o022, Extensions)
+                .map(|_| ())),
+            Some(libc::EROFS)
+        );
+        assert_eq!(
+            e(ro.mkdir(ctx(), 1, &cs("d"), 0o755, 0o022, Extensions).map(|_| ())),
+            Some(libc::EROFS)
+        );
+        assert_eq!(
             e(
-                ro.create(ctx(), 1, &cs("x"), 0o644, false, 0, 0o022, Extensions::default())
+                ro.mknod(ctx(), 1, &cs("n"), libc::S_IFIFO | 0o644, 0, 0o022, Extensions)
                     .map(|_| ())
             ),
             Some(libc::EROFS)
         );
         assert_eq!(
-            e(ro.mkdir(ctx(), 1, &cs("d"), 0o755, 0o022, Extensions::default())
-                .map(|_| ())),
-            Some(libc::EROFS)
-        );
-        assert_eq!(
-            e(ro.mknod(
-                ctx(),
-                1,
-                &cs("n"),
-                libc::S_IFIFO | 0o644,
-                0,
-                0o022,
-                Extensions::default()
-            )
-            .map(|_| ())),
-            Some(libc::EROFS)
-        );
-        assert_eq!(
-            e(ro.symlink(ctx(), &cs("t"), 1, &cs("l"), Extensions::default())
-                .map(|_| ())),
+            e(ro.symlink(ctx(), &cs("t"), 1, &cs("l"), Extensions).map(|_| ())),
             Some(libc::EROFS)
         );
         assert_eq!(e(ro.unlink(ctx(), 1, &cs("old"))), Some(libc::EROFS));
@@ -6025,7 +5987,7 @@ fn setattr_of(h: &H, ino: u64, valid: bloom_fs::fsapi::SetattrValid, f: impl FnO
     h.fs.setattr(ctx(), ino, a, None, valid).unwrap();
 }
 fn p1_file(h: &H, name: &str) -> u64 {
-    h.fs.create(ctx(), 1, &cs(name), 0o644, false, 0, 0o022, Extensions::default())
+    h.fs.create(ctx(), 1, &cs(name), 0o644, false, 0, 0o022, Extensions)
         .unwrap()
         .0
         .inode
@@ -6252,7 +6214,7 @@ fn p1_buffers_are_bounded_one_inode_flushes_beyond_1_mib() {
     } // 1.6 MiB
     let sent = h.srv.lock().unwrap().data[&ino].len();
     assert!(
-        sent >= 1 << 20 && sent < 1_600_000,
+        (1 << 20..1_600_000).contains(&sent),
         "more than 1 MiB was already flushed before close (sent {sent})"
     );
     h.fs.flush(ctx(), ino, 0, 0).unwrap();
@@ -6597,7 +6559,7 @@ fn phase1_plain_batch_also_keeps_resending() {
         },
     );
     let ino =
-        h.fs.create(ctx(), 1, &cs("pb"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("pb"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0
             .inode;
@@ -6760,7 +6722,10 @@ fn autosize_shrinks_the_batches_when_the_server_gets_slow_and_regrows_when_it_re
     }
     let (ewma, cap) = h.fs_core_sizing();
     assert!(ewma > 1.0 && ewma < 4.0, "EWMA ~2 ms/op, got {ewma:.2}");
-    assert!(cap >= 8 && cap <= 90, "cap fits the 100 ms target (~50 ops), got {cap}");
+    assert!(
+        (8..=90).contains(&cap),
+        "cap fits the 100 ms target (~50 ops), got {cap}"
+    );
     let last: Vec<usize> = h
         .srv
         .lock()
@@ -6819,7 +6784,7 @@ fn namespace_ops_retry_when_the_server_proves_not_applied() {
     let h = nsop(true);
     ns_failures(&h, 3, "not-applied");
     let c =
-        h.fs.create(ctx(), 1, &cs("a"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("a"), 0o644, false, 0, 0o022, Extensions)
             .expect("create retried")
             .0;
     assert_eq!(ns_failed(&h), 3);
@@ -6830,7 +6795,7 @@ fn namespace_ops_retry_when_the_server_proves_not_applied() {
     );
     ns_failures(&h, 2, "not-applied");
     let d =
-        h.fs.mkdir(ctx(), 1, &cs("dd"), 0o755, 0o022, Extensions::default())
+        h.fs.mkdir(ctx(), 1, &cs("dd"), 0o755, 0o022, Extensions)
             .expect("mkdir retried");
     assert_eq!(ns_failed(&h), 2);
     ns_failures(&h, 2, "not-applied");
@@ -6851,17 +6816,12 @@ fn unknown_or_absent_outcome_is_eio_as_before() {
     let h = nsop(true);
     ns_failures(&h, 5, "unknown");
     assert_eq!(
-        err(h
-            .fs
-            .create(ctx(), 1, &cs("u"), 0o644, false, 0, 0o022, Extensions::default())),
+        err(h.fs.create(ctx(), 1, &cs("u"), 0o644, false, 0, 0o022, Extensions)),
         libc::EIO
     );
     assert_eq!(ns_failed(&h), 1, "no retry on unknown");
     ns_failures(&h, 5, "");
-    assert_eq!(
-        err(h.fs.mkdir(ctx(), 1, &cs("m"), 0o755, 0o022, Extensions::default())),
-        libc::EIO
-    );
+    assert_eq!(err(h.fs.mkdir(ctx(), 1, &cs("m"), 0o755, 0o022, Extensions)), libc::EIO);
     assert_eq!(
         ns_failed(&h),
         1,
@@ -6874,9 +6834,7 @@ fn flag_off_changes_nothing() {
     let h = nsop(false);
     ns_failures(&h, 5, "not-applied");
     assert_eq!(
-        err(h
-            .fs
-            .create(ctx(), 1, &cs("f"), 0o644, false, 0, 0o022, Extensions::default())),
+        err(h.fs.create(ctx(), 1, &cs("f"), 0o644, false, 0, 0o022, Extensions)),
         libc::EIO
     );
     assert_eq!(ns_failed(&h), 1);
@@ -6886,10 +6844,7 @@ fn flag_off_changes_nothing() {
 fn the_retry_is_bounded_to_40_tries() {
     let h = nsop(true);
     ns_failures(&h, 1000, "not-applied");
-    assert_eq!(
-        err(h.fs.mkdir(ctx(), 1, &cs("b"), 0o755, 0o022, Extensions::default())),
-        libc::EIO
-    );
+    assert_eq!(err(h.fs.mkdir(ctx(), 1, &cs("b"), 0o755, 0o022, Extensions)), libc::EIO);
     assert_eq!(ns_failed(&h), 41, "1 try + 40 retries, then EIO");
 }
 
@@ -6996,7 +6951,7 @@ fn read_n(h: &H, ino: u64) -> Vec<u8> {
 fn the_token_is_learned_from_replies_and_sent_on_the_next_requests() {
     let h = vt(true);
     let e =
-        h.fs.create(ctx(), 1, &cs("f"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("f"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0; // reply x-version = 1
     h.write(e.inode, 0, b"abc"); // write reply x-version = 2
@@ -7017,7 +6972,7 @@ fn the_token_is_learned_from_replies_and_sent_on_the_next_requests() {
 fn a_client_with_the_token_on_warns_once_when_the_server_never_sends_x_version() {
     let drive = |h: &H| {
         let e =
-            h.fs.create(ctx(), 1, &cs("w"), 0o644, false, 0, 0o022, Extensions::default())
+            h.fs.create(ctx(), 1, &cs("w"), 0o644, false, 0, 0o022, Extensions)
                 .unwrap()
                 .0;
         for _ in 0..70 {
@@ -7056,7 +7011,7 @@ fn a_client_with_the_token_on_warns_once_when_the_server_never_sends_x_version()
 fn the_token_is_monotonic_and_failed_replies_do_not_touch_it() {
     let h = vt(true);
     let e =
-        h.fs.create(ctx(), 1, &cs("m"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("m"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0;
     h.write(e.inode, 0, b"x");
@@ -7108,7 +7063,7 @@ fn the_token_is_monotonic_and_failed_replies_do_not_touch_it() {
 fn flag_off_sends_and_learns_nothing() {
     let h = vt(false);
     let e =
-        h.fs.create(ctx(), 1, &cs("o"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("o"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0;
     h.write(e.inode, 0, b"abc");
@@ -7134,7 +7089,7 @@ fn a_batch_reply_teaches_the_token_and_the_batch_request_carries_it() {
     );
     h.srv.lock().unwrap().ver_on = true;
     let e =
-        h.fs.create(ctx(), 1, &cs("b"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("b"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0; // version 1
     h.write(e.inode, 0, b"data");
@@ -7151,7 +7106,7 @@ fn a_batch_reply_teaches_the_token_and_the_batch_request_carries_it() {
 fn every_thread_feeds_one_token_and_the_two_devices_keep_separate_ones() {
     let h = vt(true);
     let e =
-        h.fs.create(ctx(), 1, &cs("t"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("t"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0;
     for i in 0..30u64 {
@@ -7165,7 +7120,7 @@ fn every_thread_feeds_one_token_and_the_two_devices_keep_separate_ones() {
     let other = vt(true); // a second device = its own token
     let e2 = other
         .fs
-        .create(ctx(), 1, &cs("t2"), 0o644, false, 0, 0o022, Extensions::default())
+        .create(ctx(), 1, &cs("t2"), 0o644, false, 0, 0o022, Extensions)
         .unwrap()
         .0;
     other.write(e2.inode, 0, b"y");
@@ -7183,7 +7138,7 @@ fn two_replicas_the_lagging_one_serves_stale_reads_unless_the_token_is_sent() {
         let h = vt(on);
         h.srv.lock().unwrap().lag_model = true;
         let e =
-            h.fs.create(ctx(), 1, &cs("r"), 0o644, false, 0, 0o022, Extensions::default())
+            h.fs.create(ctx(), 1, &cs("r"), 0o644, false, 0, 0o022, Extensions)
                 .unwrap()
                 .0;
         let mut stale = 0;
@@ -7229,7 +7184,7 @@ fn deferred_attributes_without_pending_data_are_flushed_before_rename_and_unlink
     ] {
         let h = setup_with(quiet(), opt);
         let ino =
-            h.fs.create(ctx(), 1, &cs(".tmp.x"), 0o644, false, 0, 0o022, Extensions::default())
+            h.fs.create(ctx(), 1, &cs(".tmp.x"), 0o644, false, 0, 0o022, Extensions)
                 .unwrap()
                 .0
                 .inode;
@@ -7260,7 +7215,7 @@ fn deferred_attributes_without_pending_data_are_flushed_before_rename_and_unlink
         }
         // the same for link()'s siblings: a deferred attribute change is also sent before unlink
         let f =
-            h.fs.create(ctx(), 1, &cs("u"), 0o644, false, 0, 0o022, Extensions::default())
+            h.fs.create(ctx(), 1, &cs("u"), 0o644, false, 0, 0o022, Extensions)
                 .unwrap()
                 .0
                 .inode;
@@ -7299,7 +7254,7 @@ fn rsync_sequence_kill_at_every_point_the_final_name_is_absent_or_carries_its_fi
         for ord in orders {
             let h = setup_with(quiet(), opt);
             let ino =
-                h.fs.create(ctx(), 1, &cs(".tmp.f"), 0o600, false, 0, 0o022, Extensions::default())
+                h.fs.create(ctx(), 1, &cs(".tmp.f"), 0o600, false, 0, 0o022, Extensions)
                     .unwrap()
                     .0
                     .inode;
@@ -7389,7 +7344,7 @@ fn rsync_variants_by_fd_rename_over_existing_and_truncate_kill_at_every_point() 
                 h.fs.release(ctx(), old, 0, 0, true, false, None).unwrap();
                 let old_mode = h.srv.lock().unwrap().attrs[&old].mode & 0o7777;
                 let ino =
-                    h.fs.create(ctx(), 1, &cs(".tmp.f"), 0o600, false, 0, 0o022, Extensions::default())
+                    h.fs.create(ctx(), 1, &cs(".tmp.f"), 0o600, false, 0, 0o022, Extensions)
                         .unwrap()
                         .0
                         .inode;
@@ -7507,7 +7462,7 @@ fn link_of_a_file_with_pending_data_and_attributes_the_new_name_is_absent_or_fin
             for closed in [true, false] {
                 let h = setup_with(quiet(), opt);
                 let ino =
-                    h.fs.create(ctx(), 1, &cs(".tmp.o"), 0o600, false, 0, 0o022, Extensions::default())
+                    h.fs.create(ctx(), 1, &cs(".tmp.o"), 0o600, false, 0, 0o022, Extensions)
                         .unwrap()
                         .0
                         .inode;
@@ -7555,7 +7510,7 @@ fn link_of_a_file_with_pending_data_and_attributes_the_new_name_is_absent_or_fin
                 check("unlink temp", &h);
                 // symlink: synchronous, nothing pending: the entry exists exactly when the call returned and readlink agrees
                 assert!(!h.srv.lock().unwrap().ents.contains_key(&(1, "sl".to_string())));
-                let _ = h.fs.symlink(ctx(), &cs("object"), 1, &cs("sl"), Extensions::default());
+                let _ = h.fs.symlink(ctx(), &cs("object"), 1, &cs("sl"), Extensions);
             }
         }
     }
@@ -7627,7 +7582,7 @@ fn differential_model_barriers_leave_the_same_server_state_with_and_without_the_
                 let m = (next() % 3) as usize;
                 match next() % 13 {
                     0 | 1 => Op::Create(n),
-                    2 | 3 | 4 => Op::Write(n, (next() % 3) * 4, (next() % 200) as u8 + 1),
+                    2..=4 => Op::Write(n, (next() % 3) * 4, (next() % 200) as u8 + 1),
                     5 => Op::Close(n),
                     6 => Op::Chmod(n, [0o600, 0o640, 0o444][(next() % 3) as usize]),
                     7 => Op::Chown(n, 1000 + (next() % 3) as u32),
@@ -7690,7 +7645,7 @@ fn differential_model_barriers_leave_the_same_server_state_with_and_without_the_
                             return Err(libc::EEXIST);
                         }
                         let e =
-                            h.fs.create(ctx(), 1, &cs(names[*n]), 0o644, false, 0, 0o022, Extensions::default())
+                            h.fs.create(ctx(), 1, &cs(names[*n]), 0o644, false, 0, 0o022, Extensions)
                                 .map_err(errno)?;
                         map.insert(*n, e.0.inode);
                         barrier = false;
@@ -7820,7 +7775,7 @@ fn differential_model_barriers_leave_the_same_server_state_with_and_without_the_
         }
         // at the end everything is flushed the same way
         for (idx, h) in [&ref_h, &on_h].into_iter().enumerate() {
-            for (_, i) in maps[idx].iter() {
+            for i in maps[idx].values() {
                 let _ = h.fs.fsync(ctx(), *i, false, 0);
             }
         }
@@ -7917,7 +7872,7 @@ fn the_pool_spreads_plain_rpcs_over_k_connections_but_pins_locks_and_the_lease_t
     );
     h.srv.lock().unwrap().ver_on = true;
     let e =
-        h.fs.create(ctx(), 1, &cs("p"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("p"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0;
     for _ in 0..30 {
@@ -7964,19 +7919,10 @@ fn plain_batch_slots_map_to_channels_and_the_overlay_batch_stream_stays_on_chann
     h.srv.lock().unwrap().ver_on = true;
     for i in 0..6 {
         let ino =
-            h.fs.create(
-                ctx(),
-                1,
-                &cs(&format!("s{i}")),
-                0o644,
-                false,
-                0,
-                0o022,
-                Extensions::default(),
-            )
-            .unwrap()
-            .0
-            .inode;
+            h.fs.create(ctx(), 1, &cs(&format!("s{i}")), 0o644, false, 0, 0o022, Extensions)
+                .unwrap()
+                .0
+                .inode;
         h.write(ino, 0, b"x");
         setattr_of(&h, ino, bloom_fs::fsapi::SetattrValid::MODE, |a| a.st_mode = 0o600);
         h.fs.flush(ctx(), ino, 0, 0).unwrap();
@@ -8027,7 +7973,7 @@ fn more_than_one_channel_without_the_version_token_falls_back_to_one() {
         },
         Opt::default(),
     );
-    h.fs.create(ctx(), 1, &cs("q"), 0o644, false, 0, 0o022, Extensions::default())
+    h.fs.create(ctx(), 1, &cs("q"), 0o644, false, 0, 0o022, Extensions)
         .unwrap();
     for _ in 0..20 {
         h.fs.lookup(ctx(), 1, &cs("q")).unwrap();
@@ -8721,7 +8667,7 @@ fn sh(cfg: StreamCfg) -> H {
     h
 }
 fn snew(h: &H, name: &str) -> u64 {
-    h.fs.create(ctx(), 1, &cs(name), 0o644, false, 0, 0o022, Extensions::default())
+    h.fs.create(ctx(), 1, &cs(name), 0o644, false, 0, 0o022, Extensions)
         .unwrap()
         .0
         .inode
@@ -9198,8 +9144,8 @@ fn stream_keeps_k_blocks_in_flight_and_no_more() {
     h.close(ino);
     let el = t.elapsed();
     let mx = h.srv.lock().unwrap().wb_max_inflight;
-    assert!(mx >= 3 && mx <= 4, "max in flight {mx}, wanted 3..=4");
-    let blocks = h.fs.stream_stats().1 as u64;
+    assert!((3..=4).contains(&mx), "max in flight {mx}, wanted 3..=4");
+    let blocks = h.fs.stream_stats().1;
     assert!(
         el < Duration::from_millis(150 * blocks * 7 / 10),
         "pipelined: {el:?} for {blocks} blocks"
@@ -9238,7 +9184,7 @@ fn stream_falls_back_to_plain_writes_on_a_server_without_writeblocks() {
     wseq(&h, ino2, 0, 4 * MIB, MIB);
     h.close(ino2);
     assert!(sdata(&h, ino2) == pat(0, 4 * MIB));
-    assert_eq!(rpc_pos(&h.rpcs(), "write_blocks").len() <= 12, true);
+    assert!(rpc_pos(&h.rpcs(), "write_blocks").len() <= 12);
 }
 #[test]
 fn stream_exit_drain_delivers_and_gives_up_loudly() {
@@ -9290,7 +9236,7 @@ fn stream_with_the_batch_option_waits_for_the_file_to_exist_on_the_server() {
     );
     h.fs.stream_configure(scfg(1 << 20));
     let e =
-        h.fs.create(ctx(), 1, &cs("bf"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("bf"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0;
     wseq(&h, e.inode, 0, 6 * MIB, MIB);
@@ -9471,7 +9417,7 @@ fn pf_a_sequential_read_is_fetched_ahead_in_parallel_and_exact() {
         big,
         rd_lens(&h).len()
     );
-    assert!(mx >= 4 && mx <= 9, "max Read RPCs in flight {mx} (K=8 ahead)");
+    assert!((4..=9).contains(&mx), "max Read RPCs in flight {mx} (K=8 ahead)");
     assert!(
         el < Duration::from_millis(1500),
         "pipelined: {el:?} (serial would be ~2.5 s)"
@@ -9651,7 +9597,10 @@ fn pf_the_window_is_bounded_by_k() {
     h.srv.lock().unwrap().rd_delay_ms = 60;
     assert!(same(&rseq(&h, 700, 16 * MIB, KIB128), &pat(0, 16 * MIB)));
     let mx = h.srv.lock().unwrap().rd_max_inflight;
-    assert!(mx >= 2 && mx <= 4, "K=3 ahead + the current block: max in flight {mx}");
+    assert!(
+        (2..=4).contains(&mx),
+        "K=3 ahead + the current block: max in flight {mx}"
+    );
 }
 #[test]
 fn pf_random_operations_against_a_byte_model() {
@@ -10870,7 +10819,7 @@ fn plan_read_an_expired_url_replans_once() {
         0,
         "the expiry was met"
     );
-    let windows = (total + (4 << 20) - 1) / (4 << 20);
+    let windows = total.div_ceil(4 << 20);
     assert!(
         plans(&h) - p0 > windows,
         "one extra plan for the re-plan: {} for {windows} windows",
@@ -10892,7 +10841,7 @@ fn plan_read_corrupt_bytes_are_never_served_the_plain_read_takes_over() {
         same(&got, &pat(0, total)),
         "content comes from the plain Read, never from corrupt bytes"
     );
-    assert!(rd_lens(&h).len() > 0, "plain Reads served it");
+    assert!(!rd_lens(&h).is_empty(), "plain Reads served it");
 }
 #[test]
 fn plan_read_unimplemented_readplan_falls_back_and_stays_off() {
@@ -10908,7 +10857,7 @@ fn plan_read_unimplemented_readplan_falls_back_and_stays_off() {
     assert!(same(&got, &pat(0, total)));
     let n = plans(&h);
     assert!(
-        n >= 1 && n <= 16,
+        (1..=16).contains(&n),
         "latched after the first answers (windows already in flight ask once each): {n}"
     );
     let got = rseq(&h, ino, total, KIB128);
@@ -11016,7 +10965,7 @@ fn bdata(h: &H, s3: &common::s3fake::Fake, ino: u64) -> Vec<u8> {
                 let o = &st[&format!("/vol/{}", bloom_fs::direct::hex(sha))];
                 d.extend_from_slice(&o[*off as usize..(*off + *len) as usize]);
             }
-            None => d.extend(std::iter::repeat(0u8).take(30_000.min(n - d.len()))),
+            None => d.extend(std::iter::repeat_n(0u8, 30_000.min(n - d.len()))),
         }
         k += 1;
     }
@@ -11364,10 +11313,7 @@ fn blocks_batch_every_handler_that_returns_an_attribute_carries_the_staged_size_
     use bloom_fs::fsapi::SetattrValid as V;
     let (h, _s3) = bhb();
     let n = 4_321usize;
-    let mk = |name: &str| -> u64 {
-        let f = bnewfile(&h, 1, name, &pat(5, n));
-        f
-    }; // written and closed, still staged: the pack is not committed
+    let mk = |name: &str| -> u64 { bnewfile(&h, 1, name, &pat(5, n)) }; // written and closed, still staged: the pack is not committed
     let sz = |st: &libc::stat64| st.st_size as usize;
     // each op on its own fresh file, so that one handler cannot hide the failure of another
     let f = mk("t_getattr");
@@ -11463,16 +11409,7 @@ fn blocks_batch_a_file_created_while_a_commit_runs_and_batches_are_slow_is_never
             for i in 0..10usize {
                 let d = pat(100 + i, 15_000 + i * 900);
                 let ino = fs
-                    .create(
-                        ctx(),
-                        1,
-                        &cs(&format!("late{i}")),
-                        0o644,
-                        false,
-                        0,
-                        0o022,
-                        Extensions::default(),
-                    )
+                    .create(ctx(), 1, &cs(&format!("late{i}")), 0o644, false, 0, 0o022, Extensions)
                     .unwrap()
                     .0
                     .inode;
@@ -11732,7 +11669,7 @@ fn blocks_fsync_from_eight_threads_shares_blocks_and_every_file_reads_back() {
 // ---- block store: the read path (plans of a listed directory, block cache, verified ranged GET, fallback)
 fn bnewfile(h: &H, parent: u64, name: &str, data: &[u8]) -> u64 {
     let ino =
-        h.fs.create(ctx(), parent, &cs(name), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), parent, &cs(name), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0
             .inode;
@@ -12289,19 +12226,10 @@ fn blocks_rustc_rmeta_pattern_a_file_written_in_a_temp_dir_then_renamed_into_pla
         let tmp = h.mkdir(deps, "rmeta1").unwrap().inode;
         let target_old = if over {
             let o =
-                h.fs.create(
-                    ctx(),
-                    deps,
-                    &cs("libx.rmeta"),
-                    0o644,
-                    false,
-                    0,
-                    0o022,
-                    Extensions::default(),
-                )
-                .unwrap()
-                .0
-                .inode;
+                h.fs.create(ctx(), deps, &cs("libx.rmeta"), 0o644, false, 0, 0o022, Extensions)
+                    .unwrap()
+                    .0
+                    .inode;
             h.write(o, 0, &old);
             h.close(o);
             fsy(&h, o).unwrap();
@@ -12310,19 +12238,10 @@ fn blocks_rustc_rmeta_pattern_a_file_written_in_a_temp_dir_then_renamed_into_pla
             None
         };
         let f =
-            h.fs.create(
-                ctx(),
-                tmp,
-                &cs("full.rmeta"),
-                0o644,
-                false,
-                0,
-                0o022,
-                Extensions::default(),
-            )
-            .unwrap()
-            .0
-            .inode;
+            h.fs.create(ctx(), tmp, &cs("full.rmeta"), 0o644, false, 0, 0o022, Extensions)
+                .unwrap()
+                .0
+                .inode;
         h.write(f, 0, &data);
         if close_first {
             h.close(f);
@@ -12374,19 +12293,10 @@ fn blocks_cargo_like_output_patterns_with_a_slow_upload_keep_the_data_rename_uti
         s3.f.slow_ms.store(700, std::sync::atomic::Ordering::SeqCst);
         s3.f.slow_n.store(50, std::sync::atomic::Ordering::SeqCst);
         let f =
-            h.fs.create(
-                ctx(),
-                tmp,
-                &cs("full.rmeta"),
-                0o644,
-                false,
-                0,
-                0o022,
-                Extensions::default(),
-            )
-            .unwrap()
-            .0
-            .inode;
+            h.fs.create(ctx(), tmp, &cs("full.rmeta"), 0o644, false, 0, 0o022, Extensions)
+                .unwrap()
+                .0
+                .inode;
         h.write(f, 0, &data);
         h.close(f);
         match variant {
@@ -12495,21 +12405,9 @@ fn blocks_concurrent_rustc_rename_pattern_with_a_jittery_upload_and_a_scanner_ke
                             let len = 1 + (seed.wrapping_mul(2654435761) as usize % 300_000);
                             let data = fsx_bytes(len, seed + 1);
                             let td = format!("rmeta{t}_{j}");
-                            let tmp = fs
-                                .mkdir(ctx(), deps, &cs(&td), 0o755, 0o022, Extensions::default())
-                                .unwrap()
-                                .inode;
+                            let tmp = fs.mkdir(ctx(), deps, &cs(&td), 0o755, 0o022, Extensions).unwrap().inode;
                             let f = fs
-                                .create(
-                                    ctx(),
-                                    tmp,
-                                    &cs("full.rmeta"),
-                                    0o644,
-                                    false,
-                                    0,
-                                    0o022,
-                                    Extensions::default(),
-                                )
+                                .create(ctx(), tmp, &cs("full.rmeta"), 0o644, false, 0, 0o022, Extensions)
                                 .unwrap()
                                 .0
                                 .inode;
@@ -12692,19 +12590,10 @@ fn blocks_rustc_probe_file_written_renamed_forgotten_then_unlinked_by_name_is_no
             s3.f.slow_n.store(50, std::sync::atomic::Ordering::SeqCst);
         }
         let f =
-            h.fs.create(
-                ctx(),
-                tmp,
-                &cs("full.rmeta"),
-                0o644,
-                false,
-                0,
-                0o022,
-                Extensions::default(),
-            )
-            .unwrap()
-            .0
-            .inode;
+            h.fs.create(ctx(), tmp, &cs("full.rmeta"), 0o644, false, 0, 0o022, Extensions)
+                .unwrap()
+                .0
+                .inode;
         h.write(f, 0, &fsx_bytes(2158, 1));
         h.write(f, 2158, &fsx_bytes(13, 2));
         h.close(f);
@@ -12745,19 +12634,10 @@ fn blocks_rustc_probe_name_reused_by_the_next_probe_rename_over_while_the_first_
         for round in 0..3u64 {
             let tmp = h.mkdir(deps, &format!("rmeta{round}")).unwrap().inode;
             let f =
-                h.fs.create(
-                    ctx(),
-                    tmp,
-                    &cs("full.rmeta"),
-                    0o644,
-                    false,
-                    0,
-                    0o022,
-                    Extensions::default(),
-                )
-                .unwrap()
-                .0
-                .inode;
+                h.fs.create(ctx(), tmp, &cs("full.rmeta"), 0o644, false, 0, 0o022, Extensions)
+                    .unwrap()
+                    .0
+                    .inode;
             h.write(f, 0, &fsx_bytes(2171, round + 1));
             h.close(f);
             h.fs.rename(ctx(), tmp, &cs("full.rmeta"), deps, &cs("probe"), 0)
@@ -13547,12 +13427,12 @@ fn batch_a_rename_over_one_name_of_a_multiply_linked_special_file_moves_its_ctim
             },
         );
         let f =
-            h.fs.mknod(ctx(), 1, &cs("orig"), mode | 0o644, rdev, 0o022, Extensions::default())
+            h.fs.mknod(ctx(), 1, &cs("orig"), mode | 0o644, rdev, 0o022, Extensions)
                 .unwrap();
         h.fgt(f.inode);
         h.fs.link(ctx(), f.inode, 1, &cs("alias")).unwrap();
         let n =
-            h.fs.mknod(ctx(), 1, &cs("new"), mode | 0o644, rdev, 0o022, Extensions::default())
+            h.fs.mknod(ctx(), 1, &cs("new"), mode | 0o644, rdev, 0o022, Extensions)
                 .unwrap();
         h.fgt(n.inode);
         let before = h.fs.getattr(ctx(), f.inode, None).unwrap().0;
@@ -13627,8 +13507,7 @@ fn blocks_a_namespace_op_never_waits_for_the_pack_of_any_file_unlink_rename_rmdi
     h.write(c, 0, b"y");
     h.close(c);
     fsy(&h, c).unwrap();
-    h.fs.mkdir(ctx(), 1, &cs("d"), 0o755, 0o022, Extensions::default())
-        .unwrap();
+    h.fs.mkdir(ctx(), 1, &cs("d"), 0o755, 0o022, Extensions).unwrap();
     s3.f.slow_ms.store(1_500, std::sync::atomic::Ordering::SeqCst);
     s3.f.slow_n.store(100, std::sync::atomic::Ordering::SeqCst); // the next PUT (the pack of `big`) takes 1.5 s
     // `big` is still open with its bytes held: a namespace op must not drain it (seal + PUT + commit) on its own thread
@@ -13672,8 +13551,7 @@ fn blocks_namespace_ops_keep_their_meaning_while_streams_stay_open_rename_of_the
     h.write(c, 0, &d3);
     let e = snew(&h, "e");
     h.write(e, 0, &d4);
-    h.fs.mkdir(ctx(), 1, &cs("dir"), 0o755, 0o022, Extensions::default())
-        .unwrap();
+    h.fs.mkdir(ctx(), 1, &cs("dir"), 0o755, 0o022, Extensions).unwrap();
     let t = std::time::Instant::now();
     h.fs.rename(ctx(), 1, &cs("a"), 1, &cs("a2"), 0).unwrap(); // the file itself, bytes staged
     assert!(
@@ -14458,7 +14336,7 @@ fn blocks_random_writes_into_a_file_are_gathered_and_applied_in_one_read_modify_
     );
     assert_eq!(ssize(&h, a), want.len() as u64);
     let got = bdata(&h, &s3, a);
-    let first = got.iter().zip(want.iter()).position(|(x, y)| x != y);
+    let _first = got.iter().zip(want.iter()).position(|(x, y)| x != y);
     let got = bdata(&h, &s3, a);
     let first = got.iter().zip(want.iter()).position(|(x, y)| x != y);
     if let Some(f) = first {
@@ -14687,7 +14565,7 @@ fn blocks_getattr_reports_the_full_size_of_a_closed_file_whose_far_sections_are_
     let (h, _s3) = bh();
     let a = snew(&h, "libsyn.rlib");
     let m = 1usize << 20;
-    h.write(a, 0, &vec![0x11u8; 100]);
+    h.write(a, 0, &[0x11u8; 100]);
     h.write(a, (10 * m) as u64, &vec![0x22u8; 700]);
     h.close(a); // staged, not committed (write-behind): the server and the overlay still say 0
     let sz = h.fs.getattr(ctx(), a, None).unwrap().0.st_size as u64;
@@ -15114,19 +14992,10 @@ fn blocks_rustc_probe_renamed_by_a_plain_rpc_after_the_batch_was_sent_then_unlin
         let deps = h.mkdir(1, "deps").unwrap().inode;
         let tmp = h.mkdir(deps, "rmetaX").unwrap().inode;
         let f =
-            h.fs.create(
-                ctx(),
-                tmp,
-                &cs("full.rmeta"),
-                0o644,
-                false,
-                0,
-                0o022,
-                Extensions::default(),
-            )
-            .unwrap()
-            .0
-            .inode;
+            h.fs.create(ctx(), tmp, &cs("full.rmeta"), 0o644, false, 0, 0o022, Extensions)
+                .unwrap()
+                .0
+                .inode;
         h.write(f, 0, &fsx_bytes(2171, 1));
         h.close(f);
         h.fs.bat_drop_retained_for_test(); // the batch with the creates went out: the overlay no longer knows the names
@@ -15162,24 +15031,15 @@ fn blocks_rustc_probe_renamed_by_a_plain_rpc_after_the_batch_was_sent_then_unlin
 fn blocks_rustc_probe_renamed_by_a_plain_rpc_but_never_unlinked_whose_entry_answers_enoent_is_still_a_loud_refusal() {
     // the safety property of the test above (a late ENOENT is accepted only for a file this mount unlinked): a REAL lost entry (the name was never unlinked here) must still refuse loudly (sticky EIO, exit status 75)
     for forget in [true, false] {
-        let (h, s3) = bhr();
+        let (h, _s3) = bhr();
         h.srv.lock().unwrap().commit_delay_ms = 1500;
         let deps = h.mkdir(1, "deps").unwrap().inode;
         let tmp = h.mkdir(deps, "rmetaX").unwrap().inode;
         let f =
-            h.fs.create(
-                ctx(),
-                tmp,
-                &cs("full.rmeta"),
-                0o644,
-                false,
-                0,
-                0o022,
-                Extensions::default(),
-            )
-            .unwrap()
-            .0
-            .inode;
+            h.fs.create(ctx(), tmp, &cs("full.rmeta"), 0o644, false, 0, 0o022, Extensions)
+                .unwrap()
+                .0
+                .inode;
         h.srv.lock().unwrap().blk_entry_errno.insert(f, libc::ENOENT as u32); // the server answers ENOENT for this file's commit entry (it executed the unlink first / it lost the file)
         h.write(f, 0, &fsx_bytes(2171, 1));
         h.close(f);
@@ -15457,7 +15317,7 @@ fn live_flush_delivers_buffered_data_and_never_removes_an_open_unlinked_file() {
         h.open(500);
         h.fs.unlink(ctx(), 1, &cs("old")).unwrap(); // open: moved to its hidden name, removed at the last close
         let f =
-            h.fs.create(ctx(), 1, &cs("buf"), 0o644, false, 0, 0o022, Extensions::default())
+            h.fs.create(ctx(), 1, &cs("buf"), 0o644, false, 0, 0o022, Extensions)
                 .unwrap()
                 .0
                 .inode;
@@ -15515,7 +15375,7 @@ fn a_failed_write_behind_flush_at_exit_is_undelivered_data_named_by_path() {
     // the exit flush itself fails (quota): exit 75, and still counted by a second exit flush (destroy first, then the final flush of `bloom mount`)
     let h = wb_h();
     let f =
-        h.fs.create(ctx(), 1, &cs("lost.bin"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("lost.bin"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0
             .inode;
@@ -15539,7 +15399,7 @@ fn a_failed_write_behind_flush_at_exit_is_undelivered_data_named_by_path() {
     // a failure swallowed earlier by an implicit flush (a read of the pending file) that nobody was told about counts too
     let h = wb_h();
     let g =
-        h.fs.create(ctx(), 1, &cs("early"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("early"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0
             .inode;
@@ -15571,7 +15431,7 @@ fn a_failed_write_behind_flush_at_exit_is_undelivered_data_named_by_path() {
     assert!(h.fs.flush_all_for_test());
     // never reported: exit 75
     let k =
-        h.fs.create(ctx(), 1, &cs("never"), 0o644, false, 0, 0o022, Extensions::default())
+        h.fs.create(ctx(), 1, &cs("never"), 0o644, false, 0, 0o022, Extensions)
             .unwrap()
             .0
             .inode;

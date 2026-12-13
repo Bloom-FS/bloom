@@ -848,7 +848,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 (3 | 4, St::Reserved | St::Pending) => {
                     // EXCLUSIVE (via PENDING)
-                    let mut cur = st[i];
+                    let cur = st[i];
                     let want_p = cur == St::Pending || !others(&st, &|s| matches!(s, St::Pending | St::Excl));
                     let ok_p = cur == St::Pending || lockb!(cs[i], LockType::LtWrite, pend, pend);
                     if ok_p != want_p {
@@ -858,7 +858,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     if ok_p {
                         if cur != St::Pending {
-                            cur = St::Pending;
                             st[i] = St::Pending;
                         }
                         let want_x = !others(&st, &|s| s != St::None);
@@ -921,7 +920,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if nres > 1 {
                 out.bad(format!("T5 step {step}: two clients at RESERVED or above: {st:?}"));
             }
-            if st.iter().any(|s| *s == St::Excl) && st.iter().filter(|s| **s != St::None).count() > 1 {
+            if st.contains(&St::Excl) && st.iter().filter(|s| **s != St::None).count() > 1 {
                 out.bad(format!(
                     "T5 step {step}: EXCLUSIVE with another client holding a lock: {st:?}"
                 ));

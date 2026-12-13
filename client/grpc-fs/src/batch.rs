@@ -177,16 +177,16 @@ impl BatchCfg {
         if let Some(v) = num("BLOOM_BATCH_TIMER_MS") {
             c.timer_ms = v;
         }
-        if std::env::var("BLOOM_COHERENT").map_or(false, |v| v != "0") {
+        if std::env::var("BLOOM_COHERENT").is_ok_and(|v| v != "0") {
             c.ttl_ms = 0;
             c.neg_ttl_ms = 0;
         }
-        c.hidden_dirs = std::env::var("BLOOM_HIDDEN_DIRS").map_or(false, |v| v == "1");
-        c.hide_tmp_packs = std::env::var("BLOOM_HIDE_TMP_PACKS").map_or(false, |v| v == "1");
-        if std::env::var("BLOOM_BATCH_STRICT").map_or(false, |v| v == "1") {
+        c.hidden_dirs = std::env::var("BLOOM_HIDDEN_DIRS").is_ok_and(|v| v == "1");
+        c.hide_tmp_packs = std::env::var("BLOOM_HIDE_TMP_PACKS").is_ok_and(|v| v == "1");
+        if std::env::var("BLOOM_BATCH_STRICT").is_ok_and(|v| v == "1") {
             c.strict = true;
         }
-        if std::env::var("BLOOM_BATCH_HIDDEN").map_or(false, |v| v == "0") {
+        if std::env::var("BLOOM_BATCH_HIDDEN").is_ok_and(|v| v == "0") {
             c.hidden = false;
         }
         if let Some(v) = num("BLOOM_LIST_AFTER") {
@@ -198,28 +198,28 @@ impl BatchCfg {
         if let Some(v) = num("BLOOM_BATCH_NEG_TTL_MS") {
             c.neg_ttl_ms = v;
         }
-        if std::env::var("BLOOM_BATCH_RETAIN").map_or(false, |v| v == "1") {
+        if std::env::var("BLOOM_BATCH_RETAIN").is_ok_and(|v| v == "1") {
             c.retain = true;
         }
-        if std::env::var("BLOOM_BATCH_CLOSE").map_or(false, |v| v == "barrier") {
+        if std::env::var("BLOOM_BATCH_CLOSE").is_ok_and(|v| v == "barrier") {
             c.close_barrier = true;
         }
-        if std::env::var("BLOOM_BATCH_KEEP").map_or(false, |v| v == "0") {
+        if std::env::var("BLOOM_BATCH_KEEP").is_ok_and(|v| v == "0") {
             c.keep_resending = false;
         }
-        if std::env::var("BLOOM_BATCH_SPLIT").map_or(false, |v| v == "0") {
+        if std::env::var("BLOOM_BATCH_SPLIT").is_ok_and(|v| v == "0") {
             c.split = false;
         }
-        if std::env::var("BLOOM_BATCH_AUTOSIZE").map_or(false, |v| v == "1") {
+        if std::env::var("BLOOM_BATCH_AUTOSIZE").is_ok_and(|v| v == "1") {
             c.autosize = true;
         }
-        if std::env::var("BLOOM_VERSION_TOKEN").map_or(false, |v| v == "1") {
+        if std::env::var("BLOOM_VERSION_TOKEN").is_ok_and(|v| v == "1") {
             c.version_token = true;
         }
         if let Some(v) = num("BLOOM_CHANNELS") {
             c.channels = (v as usize).clamp(1, 8);
         }
-        if std::env::var("BLOOM_NSOP_RETRY").map_or(false, |v| v == "1") {
+        if std::env::var("BLOOM_NSOP_RETRY").is_ok_and(|v| v == "1") {
             c.nsop_retry = true;
         }
         if let Some(v) = num("BLOOM_BATCH_TARGET_MS") {
@@ -419,7 +419,7 @@ impl Patch {
             if let Some(s) = self.size_max {
                 a.size = a.size.max(s);
             }
-            a.blocks = (a.size + 511) / 512;
+            a.blocks = a.size.div_ceil(512);
         }
         if let Some(v) = self.atime {
             a.atime_ns = v;
@@ -660,7 +660,7 @@ fn dt_of(mode: u32) -> u32 {
 impl BState {
     fn attr_of(&self, ino: u64) -> Option<pb::Attr> {
         let n = self.nodes.get(&ino)?;
-        let mut a = n.base.clone()?;
+        let mut a = n.base?;
         n.patch.apply(&mut a);
         Some(a)
     }
@@ -668,7 +668,7 @@ impl BState {
     fn patched(&self, mut a: pb::Attr) -> pb::Attr {
         if let Some(n) = self.nodes.get(&a.ino) {
             if let Some(b) = &n.base {
-                a = b.clone();
+                a = *b;
             }
             n.patch.apply(&mut a);
         }
@@ -724,7 +724,7 @@ impl BState {
             if n.dead {
                 continue;
             }
-            let Some(mut base) = n.base.clone() else { continue };
+            let Some(mut base) = n.base else { continue };
             n.patch.apply(&mut base);
             let kept = OvNode {
                 base: Some(base),
@@ -737,7 +737,7 @@ impl BState {
         for (k, e) in ents {
             match e {
                 Ent::Present(i) => {
-                    if self.nodes.get(&i).map_or(false, |n| n.base.is_some()) {
+                    if self.nodes.get(&i).is_some_and(|n| n.base.is_some()) {
                         self.ents.insert(k, e);
                     }
                 }
@@ -850,7 +850,7 @@ impl BState {
         }
     }
     fn is_local_dir(&self, ino: u64) -> bool {
-        self.nodes.get(&ino).map_or(false, |n| n.local && n.is_dir && !n.dead)
+        self.nodes.get(&ino).is_some_and(|n| n.local && n.is_dir && !n.dead)
     }
     fn over_limit(&self, cfg: &BatchCfg) -> bool {
         self.live >= cfg.max_ops.min(self.eff_ops) || self.bytes >= cfg.max_bytes.min(self.eff_bytes)
@@ -979,7 +979,7 @@ impl Core {
         mutating: bool,
     ) -> io::Result<Option<MutexGuard<'_, BState>>> {
         loop {
-            let mut g = self.bat_idle(self.bst());
+            let g = self.bat_idle(self.bst());
             if mutating {
                 if let Some(e) = g.err {
                     return Err(eio(e));
@@ -1408,7 +1408,7 @@ impl Core {
                 }
                 Err(s) => {
                     // the server's time budget aborted the batch BEFORE its commit: known not applied (even if it also says x-retryable): the caller splits at x-batch-fit-ops
-                    if s.metadata().get("x-batch-slow").map_or(false, |v| v.as_bytes() == b"1") {
+                    if s.metadata().get("x-batch-slow").is_some_and(|v| v.as_bytes() == b"1") {
                         let fit = s
                             .metadata()
                             .get("x-batch-fit-ops")
@@ -1425,7 +1425,7 @@ impl Core {
                     }
                     let retry = (matches!(s.code(), tonic::Code::Unavailable | tonic::Code::Unknown)
                         && s.metadata().get("x-errno").is_none())
-                        || s.metadata().get("x-retryable").map_or(false, |v| v.as_bytes() == b"1");
+                        || s.metadata().get("x-retryable").is_some_and(|v| v.as_bytes() == b"1");
                     if retry && self.resend_wait(&mut rs, "batch", seq, ops.len(), &s.code()) {
                         trace(format_args!("BATCH seq={seq} retry {}: {s:?}", rs.attempt));
                         continue;
@@ -1522,7 +1522,7 @@ impl Core {
             !g.flushing
                 && g.live > 0
                 && g.first_at
-                    .map_or(false, |t| t.elapsed() >= Duration::from_millis(self.bat.cfg.timer_ms))
+                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(self.bat.cfg.timer_ms))
         };
         if due {
             let _ = self.bat_flush(false);
@@ -1550,7 +1550,7 @@ impl Core {
         if let Some(Ent::Present(_)) = g.ents.get(&key) {
             return Err(eio(libc::EEXIST));
         }
-        if g.nodes.get(&parent).map_or(false, |n| n.dead) {
+        if g.nodes.get(&parent).is_some_and(|n| n.dead) {
             return Err(eio(libc::ENOENT));
         }
         let now = Core::now_ns();
@@ -1596,7 +1596,7 @@ impl Core {
         g.nodes.insert(
             ino,
             OvNode {
-                base: Some(attr.clone()),
+                base: Some(attr),
                 local: true,
                 is_dir,
                 symlink,
@@ -1724,7 +1724,6 @@ impl Core {
         if n.dead {
             return n
                 .base
-                .clone()
                 .map(|mut a| {
                     n.patch.apply(&mut a);
                     a
@@ -1847,11 +1846,7 @@ impl Core {
                 if g.is_local_dir(parent) {
                     return Err(eio(libc::ENOENT));
                 }
-                if !dir
-                    && g.gone
-                        .get(&key)
-                        .map_or(false, |t| t.elapsed() < Duration::from_secs(10))
-                {
+                if !dir && g.gone.get(&key).is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
                     return Err(eio(libc::ENOENT));
                 }
                 // a server entry we know nothing about: unlink may be queued (the kernel looked it up first); rmdir
@@ -1879,7 +1874,7 @@ impl Core {
                     Some(ino)
                         if g.is_open(ino)
                             && nl <= 1
-                            && g.attr_of(ino).map_or(true, |a| a.mode & libc::S_IFMT == libc::S_IFREG) =>
+                            && g.attr_of(ino).is_none_or(|a| a.mode & libc::S_IFMT == libc::S_IFREG) =>
                     {
                         self.stream.blk.note_unlinked(ino);
                         g.orphan(parent, name, ino)
@@ -1958,7 +1953,7 @@ impl Core {
                     if !dir
                         && g.is_open(ino)
                         && g.attr_of(ino).map_or(1, |a| a.nlink) <= 1
-                        && g.attr_of(ino).map_or(true, |a| a.mode & libc::S_IFMT == libc::S_IFREG)
+                        && g.attr_of(ino).is_none_or(|a| a.mode & libc::S_IFMT == libc::S_IFREG)
                     {
                         g.orphan(parent, name, ino);
                         self.stream.blk.note_unlinked(ino);
@@ -2006,7 +2001,7 @@ impl Core {
         let ttl = self.bat_ttl();
         let (mut g, _) = self.bat_begin(false)?;
         let ok_src =
-            g.nodes.get(&ino).map_or(false, |n| n.local && !n.dead && !n.is_dir) && !g.orphans.contains_key(&ino);
+            g.nodes.get(&ino).is_some_and(|n| n.local && !n.dead && !n.is_dir) && !g.orphans.contains_key(&ino);
         let a0 = match g.attr_of(ino) {
             Some(a) if ok_src && a.mode & libc::S_IFMT == libc::S_IFREG => a,
             _ => return Ok(None),
@@ -2078,13 +2073,13 @@ impl Core {
                 Some(Ent::Tomb) => return Err(eio(libc::ENOENT)),
                 None => return Ok(false),
             };
-            let src_dir = g.nodes.get(&src).map_or(false, |n| n.is_dir);
+            let src_dir = g.nodes.get(&src).is_some_and(|n| n.is_dir);
             let dst = g.ents.get(&(nd, nn.to_string())).copied();
             let absent = match dst {
                 Some(Ent::Tomb) => true,
                 Some(Ent::Present(d)) => {
                     // replacing a local regular file by a regular file or symlink is plain
-                    if src_dir || g.nodes.get(&d).map_or(true, |x| x.is_dir) {
+                    if src_dir || g.nodes.get(&d).is_none_or(|x| x.is_dir) {
                         return Ok(false);
                     }
                     true
@@ -2172,7 +2167,7 @@ impl Core {
     pub(crate) fn bat_lookup(&self, ctx: &Context, parent: u64, name: &str) -> io::Result<Entry> {
         let ttl = self.bat_ttl();
         let mk_for = |a: &pb::Attr, ttl: Duration| {
-            let mut a = a.clone();
+            let mut a = *a;
             self.out_attr("bat_lookup", &mut a);
             Entry {
                 inode: a.ino,
@@ -2275,7 +2270,7 @@ impl Core {
                     g.nodes.insert(
                         a.ino,
                         OvNode {
-                            base: Some(a.clone()),
+                            base: Some(a),
                             is_dir: a.mode & libc::S_IFMT == libc::S_IFDIR,
                             ..Default::default()
                         },
@@ -2389,7 +2384,7 @@ impl Core {
         let mut g = self.bst();
         g.know(parent, name, ino);
         g.ref_inc(ino);
-        if attr.map_or(false, |a| a.nlink > 1) {
+        if attr.is_some_and(|a| a.nlink > 1) {
             g.linked.insert(ino);
         }
         if g.queue.is_empty() && !g.flushing {
@@ -2400,7 +2395,7 @@ impl Core {
                 g.nodes.insert(
                     ino,
                     OvNode {
-                        base: Some(a.clone()),
+                        base: Some(*a),
                         is_dir: a.mode & libc::S_IFMT == libc::S_IFDIR,
                         ..Default::default()
                     },
@@ -2497,7 +2492,7 @@ impl Core {
         g.known.contains_key(&(parent, name.to_string()))
             || g.known_at
                 .get(&(parent, name.to_string()))
-                .map_or(false, |t| t.elapsed() < Duration::from_secs(60))
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
     } // learned (created, looked up, renamed to) by this mount in the last 60 s, even if the batch layer forgot it since
     pub(crate) fn bat_is_orphan(&self, ino: u64) -> bool {
         self.bst().orphans.contains_key(&ino)
@@ -2583,7 +2578,7 @@ impl Core {
         if flags != 0 {
             return Ok(false);
         }
-        let (mut g, _) = self.bat_begin(false)?;
+        let (g, _) = self.bat_begin(false)?;
         let dino = match g.known.get(&(nd, nn.to_string())).copied() {
             Some(i) if g.is_open(i) => i,
             _ => return Ok(false),
@@ -2724,7 +2719,7 @@ impl Core {
             .unpoison()
             .get(&ino)
             .and_then(|n| n.attr.as_ref().map(|(a, _)| (a.nlink, a.mode)))
-            .map_or(false, |(nl, m)| nl > 1 || m & libc::S_IFMT != libc::S_IFREG)
+            .is_some_and(|(nl, m)| nl > 1 || m & libc::S_IFMT != libc::S_IFREG)
         {
             return Ok(false);
         }
@@ -2949,10 +2944,11 @@ impl Core {
             return Ok(false);
         }
         // the directory may never have been looked up (created by mkdir): ask the server for its inode
-        let dir = match {
+        let known = {
             let g = self.bst();
             g.known.get(&(parent, name.to_string())).copied()
-        } {
+        };
+        let dir = match known {
             Some(d) => d,
             None => {
                 let req = pb::LookupReq {
@@ -3118,7 +3114,7 @@ impl Core {
     /// Does a read of `ino` need the queue flushed first?
     pub(crate) fn bat_dirty(&self, ino: u64) -> bool {
         let g = self.bst();
-        g.nodes.get(&ino).map_or(false, |n| n.dirty_data) || g.flushing
+        g.nodes.get(&ino).is_some_and(|n| n.dirty_data) || g.flushing
     }
     /// diagnostic: sizes of the overlay structures (ents, known names, nodes, reaped, known_at)
     pub(crate) fn bat_sizes(&self) -> (usize, usize, usize, usize, usize) {
@@ -3135,7 +3131,7 @@ impl Core {
     }
     pub(crate) fn bat_has_ops(&self, ino: u64) -> bool {
         let g = self.bst();
-        g.nodes.get(&ino).map_or(false, |n| !n.ops.is_empty() || n.dirty_data)
+        g.nodes.get(&ino).is_some_and(|n| !n.ops.is_empty() || n.dirty_data)
     }
     /// Directory listing = server listing (state before the queue) + unflushed entries - tombstones, attrs patched.
     pub(crate) fn bat_readdir(&self, ctx: &Context, ino: u64) -> io::Result<Vec<pb::DirEntry>> {
@@ -3365,7 +3361,7 @@ impl Core {
                 Err(s) => {
                     let retry = (matches!(s.code(), tonic::Code::Unavailable | tonic::Code::Unknown)
                         && s.metadata().get("x-errno").is_none())
-                        || s.metadata().get("x-retryable").map_or(false, |v| v.as_bytes() == b"1");
+                        || s.metadata().get("x-retryable").is_some_and(|v| v.as_bytes() == b"1");
                     if retry && self.resend_wait(&mut rs, "plain batch", seq, ops.len(), &s.code()) {
                         trace(format_args!("PLAIN-BATCH seq={seq} retry {}: {s:?}", rs.attempt));
                         continue;
@@ -3388,6 +3384,30 @@ impl Core {
             }
         }
     }
+}
+
+/// who forces Batch flushes: (caller file:line, barrier?) -> (flushes that sent something, ops in them); printed in the bloom: STAT line
+static FLUSH_WHY: Mutex<Vec<(String, bool, u64, u64)>> = Mutex::new(Vec::new());
+fn flush_note(loc: &std::panic::Location<'static>, barrier: bool, ops: usize) {
+    let key = format!("{}:{}", loc.file().rsplit('/').next().unwrap_or("?"), loc.line());
+    let mut g = FLUSH_WHY.lock().unpoison();
+    match g.iter_mut().find(|x| x.0 == key && x.1 == barrier) {
+        Some(x) => {
+            x.2 += 1;
+            x.3 += ops as u64;
+        }
+        None => g.push((key, barrier, 1, ops as u64)),
+    }
+}
+pub fn flush_why_summary() -> String {
+    let g = FLUSH_WHY.lock().unpoison();
+    let mut v: Vec<_> = g.iter().collect();
+    v.sort_by_key(|x| std::cmp::Reverse(x.2));
+    v.iter()
+        .take(8)
+        .map(|(k, b, n, o)| format!("{k}{}={n}/{o}ops", if *b { "!" } else { "" }))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -3434,28 +3454,4 @@ mod split_tests {
         // a batch that is only the pair cannot be cut
         assert_eq!(cut_point(&ops[3..5], 1), 2);
     }
-}
-
-/// who forces Batch flushes: (caller file:line, barrier?) -> (flushes that sent something, ops in them); printed in the bloom: STAT line
-static FLUSH_WHY: Mutex<Vec<(String, bool, u64, u64)>> = Mutex::new(Vec::new());
-fn flush_note(loc: &std::panic::Location<'static>, barrier: bool, ops: usize) {
-    let key = format!("{}:{}", loc.file().rsplit('/').next().unwrap_or("?"), loc.line());
-    let mut g = FLUSH_WHY.lock().unpoison();
-    match g.iter_mut().find(|x| x.0 == key && x.1 == barrier) {
-        Some(x) => {
-            x.2 += 1;
-            x.3 += ops as u64;
-        }
-        None => g.push((key, barrier, 1, ops as u64)),
-    }
-}
-pub fn flush_why_summary() -> String {
-    let g = FLUSH_WHY.lock().unpoison();
-    let mut v: Vec<_> = g.iter().collect();
-    v.sort_by_key(|x| std::cmp::Reverse(x.2));
-    v.iter()
-        .take(8)
-        .map(|(k, b, n, o)| format!("{k}{}={n}/{o}ops", if *b { "!" } else { "" }))
-        .collect::<Vec<_>>()
-        .join(" ")
 }

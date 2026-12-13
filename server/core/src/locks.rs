@@ -88,7 +88,9 @@ pub fn encode(r: &[Rng]) -> Vec<u8> {
 }
 #[must_use]
 pub fn decode(b: &[u8]) -> Vec<Rng> {
-    b.chunks_exact(17)
+    b.as_chunks::<17>()
+        .0
+        .iter()
         .map(|c| Rng {
             start: u64::from_le_bytes(std::array::from_fn(|i| c[i])),
             end: u64::from_le_bytes(std::array::from_fn(|i| c[8 + i])),

@@ -171,7 +171,7 @@ impl Core {
     }
     /// map a failed lock RPC; a lost lease is fail-stop
     fn lock_err(&self, s: Status) -> io::Error {
-        let lost = s.metadata().get("x-errno").map_or(false, |v| v.as_bytes() == b"5") && s.message().contains("lease");
+        let lost = s.metadata().get("x-errno").is_some_and(|v| v.as_bytes() == b"5") && s.message().contains("lease");
         if lost {
             self.lock_die("lease lost (server answer)");
         }
@@ -217,7 +217,7 @@ impl Core {
         if r.lost {
             self.lock_die("RenewLease says lost=true");
         }
-        if r.lease_epoch != l.epoch.swap(r.lease_epoch, Ordering::SeqCst) && r.lost == false { /* new epoch adopted */ }
+        if r.lease_epoch != l.epoch.swap(r.lease_epoch, Ordering::SeqCst) && !r.lost { /* new epoch adopted */ }
         if l.dead.load(Ordering::SeqCst) && !r.lost {
             // we fail-stopped locally (silent connection) but the server still has our lease: our old locks are still granted there; drop them now, then locks work again
             let keys: Vec<(u64, u64, i32)> = l.poisoned.lock().unpoison().iter().copied().collect();

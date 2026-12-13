@@ -58,7 +58,7 @@ impl Drop for Guard {
 pub fn folded() -> Vec<String> {
     let g = ACC.lock().unpoison();
     let mut v: Vec<(&String, &(u64, u64))> = g.as_ref().map(|m| m.iter().collect()).unwrap_or_default();
-    v.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    v.sort_by_key(|a| std::cmp::Reverse(a.1.0));
     v.into_iter().map(|(k, (us, n))| format!("{k} {us} #{n}")).collect()
 }
 /// printed at the end of a mount: lines starting with "PHASE " on stderr

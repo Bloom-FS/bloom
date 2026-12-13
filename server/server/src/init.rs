@@ -675,6 +675,8 @@ mod tests {
         let leaf = rustls::pki_types::CertificateDer::from(pem_der(&pem("tls.crt")));
         let mut roots = rustls::RootCertStore::empty();
         roots.add(ca).unwrap();
+        // rustls 0.23.48 deprecates its ring provider (no post-quantum key exchange); moving to aws-lc-rs is a separate decision
+        #[allow(deprecated)]
         let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
         let verifier =
             rustls::client::WebPkiServerVerifier::builder_with_provider(std::sync::Arc::new(roots), provider.clone())
@@ -708,6 +710,8 @@ mod tests {
             )
             .is_err()
         );
+        // rustls 0.23.48 deprecates its ring provider (no post-quantum key exchange); moving to aws-lc-rs is a separate decision
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let tls = tonic::transport::ServerTlsConfig::new()
             .identity(tonic::transport::Identity::from_pem(pem("tls.crt"), pem("tls.key")));

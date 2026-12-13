@@ -90,8 +90,8 @@ async fn vertical_slice() {
     s.set_ser_for_update(std::env::var("SER_FOR_UPDATE").is_ok());
 
     // --- init + the view of main
-    txn!(s, { fsops::init_volume(&mut s).await });
-    let (v, _): (View, _) = txn!(s, { fsops::ref_view(&s, "slice", "main").await });
+    txn!(s, fsops::init_volume(&mut s).await);
+    let (v, _): (View, _) = txn!(s, fsops::ref_view(&s, "slice", "main").await);
     assert_eq!(v.stack[0], fsops::ROOT_LAYER);
 
     // --- correctness walk: create, lookup, rename, lookup, commit_block (create + publish), unlink
@@ -141,7 +141,7 @@ async fn vertical_slice() {
     });
     assert_eq!(res[0].0, 0, "entry errno 0");
     assert_eq!(rows, 1);
-    let (g, _) = txn!(s, { fsops::getattr(&s, &v, res[0].1).await });
+    let (g, _) = txn!(s, fsops::getattr(&s, &v, res[0].1).await);
     assert_eq!(g.size, i64::from(ck));
     txn!(s, {
         let v = vw(&s, &v).await?;
@@ -177,7 +177,7 @@ async fn vertical_slice() {
             fsops::commit_block(&mut s, &v, &sha, 4 << 20, &[spec("t3")]).await
         });
         eprintln!("== branch_view (what a server RPC does first)");
-        txn!(s, { fsops::branch_view(&s, "slice", "main").await });
+        txn!(s, fsops::branch_view(&s, "slice", "main").await);
         unsafe { std::env::remove_var("PG_TRACE") };
     }
     // --- sequential latency, one session
@@ -287,7 +287,7 @@ async fn vertical_slice() {
                 };
                 let (_, t2) = txn!(c, {
                     let v = vw(&c, &v).await?;
-                    fsops::commit_block(&mut c, &v, &sha, 4 << 20, &[sp.clone()]).await
+                    fsops::commit_block(&mut c, &v, &sha, 4 << 20, std::slice::from_ref(&sp)).await
                 });
                 tries_total += u64::from(t2 - 1);
                 lat.push(t.elapsed().as_secs_f64() * 1e3);

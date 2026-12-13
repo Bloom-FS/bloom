@@ -29,6 +29,8 @@ struct G {
     vol: String,
     sess: String,
 }
+// Each oracle binary carries its own copy of the shared client helpers, so this one does not use all of them.
+#[allow(dead_code)]
 impl G {
     fn ctx(&self) -> Option<Ctx> {
         Some(Ctx {
@@ -438,7 +440,7 @@ async fn whole(g: &mut G, ino: u64) -> R<Vec<u8>> {
 }
 
 async fn directed(g: &mut G, g2: &mut G, root: u64, ck: u64, out: &Arc<Mutex<Vec<String>>>) {
-    let mut chk = |ok: bool, what: String| {
+    let chk = |ok: bool, what: String| {
         println!("    [{}] {what}", if ok { "ok" } else { "FAIL" });
         if !ok {
             out.lock().unwrap().push(format!("directed: {what}"));
@@ -637,7 +639,7 @@ async fn fsx_task(
             }
         }
     };
-    let mut gs = vec![mk(&url).await, mk(&url).await, mk(&url).await];
+    let mut gs = [mk(&url).await, mk(&url).await, mk(&url).await];
     let mut rng = Rng(seed
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
         .wrapping_add(t as u64 * 7919 + 1)

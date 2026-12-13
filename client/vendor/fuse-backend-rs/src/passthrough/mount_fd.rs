@@ -24,7 +24,7 @@ pub struct MountFd {
 }
 
 impl AsFd for MountFd {
-    fn as_fd(&self) -> BorrowedFd {
+    fn as_fd(&self) -> BorrowedFd<'_> {
         self.file.as_fd()
     }
 }
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn test_mpr_error() {
-        let io_error = io::Error::new(io::ErrorKind::Other, "test");
+        let io_error = io::Error::other("test");
         let mpr_error = MPRError::from(io_error);
 
         assert!(!mpr_error.silent);
@@ -486,7 +486,7 @@ mod tests {
         assert!(mpr_error.fs_mount_root.is_none());
         let mpr_error = mpr_error.silence();
         let msg = format!("{}", mpr_error);
-        assert!(msg.len() > 0);
+        assert!(!msg.is_empty());
         assert!(mpr_error.silent());
     }
 }

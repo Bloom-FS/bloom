@@ -237,12 +237,12 @@ impl<S: BitmapSlice + Send + Sync> PassthroughFs<S> {
 
         // kernel sends 0 as handle in case of no_open, and it depends on fuse server to handle
         // this case correctly.
-        let st = if !self.no_open.load(Ordering::Relaxed) && handle.is_some() {
-            // Safe as we just checked handle
-            let hd = self.handle_map.get(handle.unwrap(), inode)?;
-            stat_fd(hd.get_file(), None)
-        } else {
-            data.handle.stat()
+        let st = match handle {
+            Some(h) if !self.no_open.load(Ordering::Relaxed) => {
+                let hd = self.handle_map.get(h, inode)?;
+                stat_fd(hd.get_file(), None)
+            }
+            _ => data.handle.stat(),
         };
 
         let st = st.map_err(|e| {
@@ -1385,7 +1385,6 @@ mod tests {
             uid: unsafe { libc::getuid() },
             gid: unsafe { libc::getgid() },
             pid: unsafe { libc::getpid() },
-            ..Default::default()
         }
     }
 
@@ -1397,7 +1396,7 @@ mod tests {
             umask: 0,
             fuse_flags: 0,
         };
-        let (test_entry, handle, _, _) = fs.create(&ctx, ROOT_ID, &fname, args).unwrap();
+        let (test_entry, handle, _, _) = fs.create(ctx, ROOT_ID, &fname, args).unwrap();
 
         (test_entry, handle.unwrap())
     }
@@ -1492,7 +1491,7 @@ mod tests {
         let err = fs
             .open(&ctx, device_entry.inode, libc::O_RDWR as u32, 0)
             .is_err();
-        assert_eq!(err, true);
+        assert!(err);
     }
 
     #[test]
@@ -1503,16 +1502,16 @@ mod tests {
         let fname = CString::new("testfile").unwrap();
         let args = CreateIn {
             flags: libc::O_WRONLY as u32,
-            mode: 0644,
+            mode: 0o644,
             umask: 0,
             fuse_flags: 0,
         };
         let (test_entry, _, _, _) = fs.create(&ctx, ROOT_ID, &fname, args).unwrap();
 
         let mask = (libc::R_OK | libc::W_OK) as u32;
-        assert_eq!(fs.access(&ctx, test_entry.inode, mask).is_ok(), true);
+        assert!(fs.access(&ctx, test_entry.inode, mask).is_ok());
         let mask = (libc::R_OK | libc::W_OK | libc::X_OK) as u32;
-        assert_eq!(fs.access(&ctx, test_entry.inode, mask).is_ok(), false);
+        assert!(!fs.access(&ctx, test_entry.inode, mask).is_ok());
         assert!(fs
             .release(&ctx, test_entry.inode, 0, 0, false, false, Some(0))
             .is_err());

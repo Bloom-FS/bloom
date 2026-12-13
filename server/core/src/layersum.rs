@@ -135,18 +135,18 @@ pub fn layers_to_read(v: &View, probe: &Probe, kind: usize) -> Vec<i64> {
     let mut out = Vec::with_capacity(v.stack.len());
     let mut skipped = 0u64;
     for (i, l) in v.stack.iter().enumerate() {
-        if i > 0 {
-            if let Some(s) = vm.and_then(|m| m.get(l)) {
-                let has = match probe {
-                    Probe::Ino(x) => s.inos.contains(x),
-                    Probe::Dirent(p, n) => s.dkeys.contains(&dkey(*p, n)),
-                    Probe::Parent(p) => s.dparents.contains(p),
-                    Probe::Xino(x) => s.xinos.contains(x),
-                };
-                if !has {
-                    skipped += 1;
-                    continue;
-                }
+        if i > 0
+            && let Some(s) = vm.and_then(|m| m.get(l))
+        {
+            let has = match probe {
+                Probe::Ino(x) => s.inos.contains(x),
+                Probe::Dirent(p, n) => s.dkeys.contains(&dkey(*p, n)),
+                Probe::Parent(p) => s.dparents.contains(p),
+                Probe::Xino(x) => s.xinos.contains(x),
+            };
+            if !has {
+                skipped += 1;
+                continue;
             }
         }
         out.push(*l);

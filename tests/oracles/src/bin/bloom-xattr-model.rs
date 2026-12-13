@@ -31,9 +31,6 @@ fn fnv(d: &[u8]) -> u64 {
     }
     h
 }
-fn pat(n: usize, b: u8) -> Vec<u8> {
-    (0..n).map(|i| b.wrapping_add((i % 251) as u8)).collect()
-}
 
 /// Path-based handle on one session (branch) of one volume.
 #[derive(Clone)]
@@ -44,6 +41,8 @@ struct B {
     sess: String,
     uid: u32,
 }
+// Each oracle binary carries its own copy of the shared client helpers, so this one does not use all of them.
+#[allow(dead_code)]
 impl B {
     fn with(&self, sess: &str) -> B {
         let mut b = self.clone();
@@ -331,7 +330,7 @@ impl B {
                     }
                 };
                 for e in &r.entries {
-                    let a = e.attr.clone().unwrap();
+                    let a = e.attr.unwrap();
                     let p = format!("{path}/{}", e.name);
                     cookie = e.name.clone();
                     let kind = a.mode & 0o170_000;
@@ -1684,7 +1683,7 @@ async fn s_merge(c: &B, cb: Option<&B>, vol: &str) -> Report {
             }
         }
         if let Expect::Conflict(_) = mc.want {
-            r.ok(!oa.applied, || String::new());
+            r.ok(!oa.applied, String::new);
         }
         if let Some(cb) = cb {
             let (ob, _) = mcase(cb, &format!("{vol}b{ix}"), mc.base, mc.ours, mc.theirs).await;

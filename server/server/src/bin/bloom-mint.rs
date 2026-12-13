@@ -3,6 +3,7 @@
 //!   bloom-mint mint --key key.pk8 --kid k1 --sub alice --volume a,b [--mode rw|ro] [--ttl 24h] [--admin] [--iat-offset-s N]     prints the token (--admin: may delete volumes and set quotas; needs rw)
 //!   bloom-mint list TOKEN [--pubkeys pub.line]                    prints the claims; with --pubkeys also verifies and says why it would be refused
 #[path = "../auth.rs"]
+#[allow(dead_code)] // the server's module: this tool uses only its token part
 mod auth;
 use std::os::unix::fs::PermissionsExt;
 

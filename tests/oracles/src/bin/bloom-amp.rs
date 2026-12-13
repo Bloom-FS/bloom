@@ -341,6 +341,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(64);
     }
     let token = std::fs::read_to_string(&a[2])?.trim().to_string();
+    // rustls 0.23.48 deprecates its ring provider (no post-quantum key exchange); moving to aws-lc-rs is a separate decision
+    #[allow(deprecated)]
     rustls::crypto::ring::default_provider().install_default().ok();
     let mut ep = Channel::from_shared(a[1].clone())?;
     if let Ok(ca) = std::env::var("CA_PEM") {
@@ -956,6 +958,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 let (mut block, mut entries) = (Vec::<u8>::new(), Vec::<BlockEntry>::new());
+                // not an iterator over inos: it is still empty in round 0 (filled from round 0's results)
+                #[allow(clippy::needless_range_loop)]
                 for k in 0..count {
                     let len = small + k * 7;
                     let body = payload(len, seed0 + k as u64);
@@ -2014,7 +2018,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let fan = [na, nb, nc][depth];
                 let mut next: Vec<(u64, usize)> = Vec::new();
                 let mut ops: Vec<BatchOp> = Vec::new();
-                let mut flush = |ops: &mut Vec<BatchOp>, seq: &mut u64, g: &mut G, c: &mut BloomFsClient<Channel>| {
+                let flush = |ops: &mut Vec<BatchOp>, seq: &mut u64, g: &mut G, c: &mut BloomFsClient<Channel>| {
                     let o = std::mem::take(ops);
                     *seq += 1;
                     let rq = g.rq(BatchReq {
@@ -2023,7 +2027,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         fence: 0,
                         ops: o,
                         client_id: "mkdirs".into(),
-                        ..Default::default()
                     });
                     let c = c.clone();
                     async move {
@@ -2758,7 +2761,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         None => {
                             holes += 1;
-                            out.extend(std::iter::repeat(0u8).take(sg.len as usize));
+                            out.extend(std::iter::repeat_n(0u8, sg.len as usize));
                         }
                         Some(segment::Kind::Remote(r)) => {
                             gets += 1;
@@ -2872,7 +2875,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 fence: 0,
                 ops: vec![mk(1, &top, tino, 0o040755)],
                 client_id: "dircycle".into(),
-                ..Default::default()
             }))
             .await
             .map_err(|e| en(&e))?;
@@ -2890,7 +2892,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             fence: 0,
                             ops,
                             client_id: "dircycle".into(),
-                            ..Default::default()
                         }
                     };
                     let rqs: Vec<BatchReq> = match case {
@@ -3016,7 +3017,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     mk(tino, "deps", deps, 0o040755),
                 ],
                 client_id: "ryw".into(),
-                ..Default::default()
             }))
             .await
             .map_err(|e| en(&e))?;
@@ -3037,7 +3037,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     fence: 0,
                     ops: vec![mk(tmp, &name, ino, 0o100644)],
                     client_id: "ryw".into(),
-                    ..Default::default()
                 };
                 let rn = |c: BloomFsClient<Channel>, g: &G, name: String, dst: String| {
                     let rq = g.rq(RenameReq {
@@ -3061,9 +3060,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = bt.await;
                     r
                 } else {
-                    ca.batch(g.rq(batch)).await.map_err(|e| {
-                        println!("batch error {}", en(&e));
-                        e
+                    ca.batch(g.rq(batch)).await.inspect_err(|e| {
+                        println!("batch error {}", en(e));
                     })?;
                     let d = next_rand() % (dmax + 1);
                     if d > 0 {
@@ -3184,7 +3182,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     fence: 0,
                     ops,
                     client_id: "batchexcl".into(),
-                    ..Default::default()
                 })
             };
             let d = ino();
@@ -3421,7 +3418,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 fence: 0,
                 ops: vec![mk(1, &top, tino, 0o040755), mk(tino, "d", dino, 0o040755)],
                 client_id: "rywc".into(),
-                ..Default::default()
             }))
             .await
             .map_err(|e| en(&e))?;
@@ -3465,7 +3461,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     fence: 0,
                     ops: files.iter().map(|(ino, nm, _)| mk(dino, nm, *ino, 0o100644)).collect(),
                     client_id: "rywc".into(),
-                    ..Default::default()
                 }))
                 .await
                 .map_err(|e| {
@@ -3540,10 +3535,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = t.await;
                     if let Ok(d) = d {
                         for e in d.entries {
-                            if let Some(w) = want.get(&e.name) {
-                                if e.attr.as_ref().map_or(0, |a| a.size) != *w {
-                                    mism += 1;
-                                }
+                            if let Some(w) = want.get(&e.name)
+                                && e.attr.as_ref().map_or(0, |a| a.size) != *w
+                            {
+                                mism += 1;
                             }
                         }
                     }
@@ -3646,6 +3641,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut seq = 0u64;
             let mut all: Vec<u64> = vec![];
             let mut pool: Vec<u64> = vec![];
+            // seq is the u64 batch_seq (1, 2, ...), kept apart from the usize pack index on purpose
+            #[allow(clippy::explicit_counter_loop)]
             for pk in 0..packs {
                 for _ in 0..npf {
                     if pool.is_empty() {
@@ -3688,7 +3685,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     fence: 0,
                     ops,
                     client_id: format!("pack{tag}"),
-                    ..Default::default()
                 }))
                 .await
                 .map_err(|e| en(&e))?;
@@ -3992,7 +3988,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map_err(|e| en(&e))?
                         .into_inner();
                     for e in &r.entries {
-                        let at = e.attr.clone().unwrap_or_default();
+                        let at = e.attr.unwrap_or_default();
                         println!(
                             "  {:<40} ino {:>7} mode {:o} size {:>9} mtime_ns {} ctime_ns {}",
                             e.name, e.ino, at.mode, at.size, at.mtime_ns, at.ctime_ns
@@ -4078,7 +4074,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     fence: 0,
                     ops,
                     client_id: format!("dmb{tag}"),
-                    ..Default::default()
                 })
             };
             let top = ino();
@@ -4319,7 +4314,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "op-replay" => {
             let kind = a[4].clone();
             let total = n(5) as usize;
-            let per = (n(6) as usize).max(1).min(400);
+            let per = (n(6) as usize).clamp(1, 400);
             let tag = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs();
@@ -4374,7 +4369,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         fence: 0,
                         ops,
                         client_id: format!("opr{tag}"),
-                        ..Default::default()
                     }))
                     .await
                     .map_err(|e| en(&e))?;
@@ -4386,6 +4380,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut batches = 0usize;
             for chunk_start in (0..total).step_by(per) {
                 let mut ops = vec![];
+                // not an iterator over files: it stays empty for create, mkdir and symlink
+                #[allow(clippy::needless_range_loop)]
                 for k in chunk_start..(chunk_start + per).min(total) {
                     let op = match kind.as_str() {
                         "create" => mk(dir, format!("c{k}"), next_ino(&mut c, &g).ok_or("pool")?, 0o100644),
@@ -4462,7 +4458,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     fence: 0,
                     ops,
                     client_id: format!("opr{tag}"),
-                    ..Default::default()
                 }))
                 .await
                 .map_err(|e| en(&e))?;
@@ -4521,7 +4516,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     fence: 0,
                     ops,
                     client_id: format!("ba{tag}"),
-                    ..Default::default()
                 })
             };
             c.batch(send(
@@ -4547,7 +4541,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })),
             };
             let r1 = c.batch(send(&g, vec![rn])).await.map_err(|e| en(&e))?.into_inner();
-            let at = r1.results.first().and_then(|o| o.attr.clone());
+            let at = r1.results.first().and_then(|o| o.attr);
             let real = ga(&g, f).await.map_err(|e| en(&e))?;
             check(
                 &format!(
@@ -4569,7 +4563,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let r2 = c.batch(send(&g, vec![lk])).await.map_err(|e| en(&e))?.into_inner();
             let real2 = ga(&g, f).await.map_err(|e| en(&e))?;
-            let at2 = r2.results.first().and_then(|o| o.attr.clone());
+            let at2 = r2.results.first().and_then(|o| o.attr);
             check(
                 "Link result carries nlink 2 and the stamped ctime",
                 at2.as_ref()
@@ -4583,7 +4577,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let r3 = c.batch(send(&g, vec![ul])).await.map_err(|e| en(&e))?.into_inner();
             let real3 = ga(&g, f).await.map_err(|e| en(&e))?;
-            let at3 = r3.results.first().and_then(|o| o.attr.clone());
+            let at3 = r3.results.first().and_then(|o| o.attr);
             check(
                 "Unlink of one of two names: result carries nlink 1 and the stamped ctime == GetAttr",
                 at3.as_ref()
@@ -4596,13 +4590,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })),
             };
             let r4 = c.batch(send(&g, vec![ul2])).await.map_err(|e| en(&e))?.into_inner();
-            let at4 = r4.results.first().and_then(|o| o.attr.clone());
+            let at4 = r4.results.first().and_then(|o| o.attr);
             check(
                 &format!(
                     "Unlink of the last name: result carries the retired inode (nlink 0) or nothing if gone at once: {:?}",
                     at4.as_ref().map(|a| (a.ino, a.nlink))
                 ),
-                at4.as_ref().map_or(true, |a| a.ino == f && a.nlink == 0),
+                at4.as_ref().is_none_or(|a| a.ino == f && a.nlink == 0),
             );
             println!("batch-attrs: {bad} problems");
             if bad > 0 {

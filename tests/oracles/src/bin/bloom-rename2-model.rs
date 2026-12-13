@@ -32,9 +32,6 @@ fn fnv(d: &[u8]) -> u64 {
     }
     h
 }
-fn pat(n: usize, b: u8) -> Vec<u8> {
-    (0..n).map(|i| b.wrapping_add((i % 251) as u8)).collect()
-}
 
 /// Path-based handle on one session (branch) of one volume.
 #[derive(Clone)]
@@ -44,6 +41,8 @@ struct B {
     vol: String,
     sess: String,
 }
+// Each oracle binary carries its own copy of the shared client helpers, so this one does not use all of them.
+#[allow(dead_code)]
 impl B {
     fn with(&self, sess: &str) -> B {
         let mut b = self.clone();
@@ -331,7 +330,7 @@ impl B {
                     }
                 };
                 for e in &r.entries {
-                    let a = e.attr.clone().unwrap();
+                    let a = e.attr.unwrap();
                     let p = format!("{path}/{}", e.name);
                     cookie = e.name.clone();
                     let kind = a.mode & 0o170_000;
@@ -671,7 +670,7 @@ async fn server_tree(b: &mut B) -> Tree {
                 .unwrap()
                 .into_inner();
             for e in &r.entries {
-                let a = e.attr.clone().unwrap();
+                let a = e.attr.unwrap();
                 let p = format!("{path}/{}", e.name);
                 cookie = e.name.clone();
                 let n = match a.mode & 0o170_000 {
@@ -1041,18 +1040,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     x.mv2("/wk/work/w5", "/up/shared/docs", EXCHANGE).await
                 };
-                if r.is_err() {
-                    return r;
-                }
+                r?;
                 if var != 3 {
                     x.rm("/wk/work/w5/in").await.ok();
                     let r = x.rmdir("/wk/work/w5").await;
-                    if r.is_err() {
-                        return r;
-                    }
+                    r?;
                 }
                 x.rm("/wk/work/#5").await.ok();
-                Ok(())
+                Ok::<(), i32>(())
             };
             let rw = overlay_op(w.clone()).await;
             rep.ok(rw.is_ok(), || format!("overlay workdir sequence on B failed: {rw:?}"));
@@ -1116,9 +1111,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let op = |x: B| async move {
                 let mut x = x;
                 let r = x.mv2("/wk/work/#5", "/up/shared/docs", EXCHANGE).await;
-                if r.is_err() {
-                    return r;
-                }
+                r?;
                 x.rm("/wk/work/#5/in").await.ok();
                 x.rmdir("/wk/work/#5").await
             };
@@ -1167,13 +1160,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut w = b.with("B");
             let op = |x: B, tgt: &'static str, tmpn: &'static str| async move {
                 let mut x = x;
-                if let Err(e) = x.ln("/wk/work/#1", tmpn).await {
-                    return Err(e);
-                }
+                x.ln("/wk/work/#1", tmpn).await?;
                 let r = x.mv2(tmpn, tgt, EXCHANGE).await;
-                if r.is_err() {
-                    return r;
-                }
+                r?;
                 x.rm(&format!("{tmpn}/in")).await.ok();
                 x.rm(&format!("{tmpn}/f")).await.ok();
                 x.rmdir(tmpn).await
@@ -1283,8 +1272,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .chain(tree.iter().filter(|(_, v)| **v == Node::Dir).map(|(k, _)| k.clone()))
                     .collect();
                 let op = rng.below(10);
-                let what: String;
-                if op < 2 {
+
+                let what: String = if op < 2 {
                     // create a file
                     let d = dirs[rng.below(dirs.len())].clone();
                     cnt += 1;
@@ -1293,7 +1282,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if b.put(&p, &data).await.is_ok() {
                         tree.insert(p.clone(), Node::File(data));
                     }
-                    what = format!("create {p}");
+                    format!("create {p}")
                 } else if op < 3 {
                     // mkdir
                     let d = dirs[rng.below(dirs.len())].clone();
@@ -1302,7 +1291,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if b.mkdirp(&p).await.is_ok() {
                         tree.insert(p.clone(), Node::Dir);
                     }
-                    what = format!("mkdir {p}");
+                    format!("mkdir {p}")
                 } else if op < 4 {
                     // unlink a file / whiteout node
                     let p = pick(&mut rng);
@@ -1315,7 +1304,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             rep.ok(false, || format!("step {step}: unlink {p} failed {r:?}"));
                         }
                     }
-                    what = format!("unlink {p}");
+                    format!("unlink {p}")
                 } else {
                     // rename with random flags
                     let from = pick(&mut rng);
@@ -1352,8 +1341,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             )
                         }),
                     }
-                    what = format!("rename {from} -> {to} flags {flags}");
-                }
+                    format!("rename {from} -> {to} flags {flags}")
+                };
                 let st = server_tree(&mut b).await;
                 if st != tree {
                     rep.ok(false, || format!("step {step} after {what}: server tree differs from the reference\nserver {:?}\nref    {:?}", st.keys().collect::<Vec<_>>(), tree.keys().collect::<Vec<_>>()));

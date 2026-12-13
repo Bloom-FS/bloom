@@ -49,7 +49,7 @@
                     if !e.name.starts_with(PFX) { break 'pages; }
                     let reg = e.kind == 8 || e.attr.as_ref().is_some_and(|a| a.mode & 0o170000 == 0o100000);
                     let old_name = name_secs(&e.name).is_some_and(|s| s.saturating_add(AGE_S) < now.as_secs());
-                    let old_mtime = e.attr.as_ref().map_or(true, |a| a.mtime_ns < old_ns);
+                    let old_mtime = e.attr.as_ref().is_none_or(|a| a.mtime_ns < old_ns);
                     if reg && old_name && old_mtime { olds.push(e.name.clone()); }
                 }
                 match r.entries.last() { Some(l) if !r.eof && l.name > cookie => cookie = l.name.clone(), _ => break }
@@ -121,7 +121,9 @@
             for (k, tg) in r.targets.into_iter().enumerate() { if tg.sha256 != shas[part[k]] { eprintln!("s3probe: PrepareUpload target {k} does not echo the sha256 (order broken)"); std::process::exit(1); } targets.push((part[k], tg)); }
         }
         let mut jobs = vec![]; let mut idx = vec![];
-        for (i, tg) in &targets { if tg.exists { exists += 1; continue; } if tg.method != "PUT" || tg.url.is_empty() { eprintln!("s3probe: unusable target for extent {i} (method '{}')", tg.method); std::process::exit(1); } if rep_put.is_none() { rep_put = Some((tg.url.clone(), hdrs(&tg.headers))); } jobs.push(direct::PutJob { url: tg.url.clone(), headers: hdrs(&tg.headers), data: &bufs[*i] }); idx.push(*i); }
+        for (i, tg) in &targets { if tg.exists { exists += 1; continue; }
+            if tg.method != "PUT" || tg.url.is_empty() { eprintln!("s3probe: unusable target for extent {i} (method '{}')", tg.method); std::process::exit(1); }
+            if rep_put.is_none() { rep_put = Some((tg.url.clone(), hdrs(&tg.headers))); } jobs.push(direct::PutJob { url: tg.url.clone(), headers: hdrs(&tg.headers), data: &bufs[*i] }); idx.push(*i); }
         let t = t.clone(); let gate = &gate;
         let res: Vec<(Result<(), DErr>, f64)> = direct::par_map(jobs, par, |_, j| { gate.acquire(j.data.len() as u64); let t0 = Instant::now(); let r = t.put_hedged(&j.url, &j.headers, j.data); gate.release(j.data.len() as u64); (r, t0.elapsed().as_secs_f64() * 1000.0) });
         todo.clear();
@@ -218,8 +220,7 @@
             if let Some((u, h)) = &rep_put { for i in 0..reps { let (tt, v) = if i % 2 == 0 { (&on, &mut a_on) } else { (&off, &mut a_off) }; let t0 = Instant::now(); match tt.put_hedged(u, h, &bufs[0]) { Ok(()) => v.push(t0.elapsed().as_secs_f64() * 1000.0), Err(e) => { errs += 1; eprintln!("ab PUT failed: {e}"); } } } }
             let f = |v: &mut Vec<f64>| format!("n={} p50 {:.0} p90 {:.0} p95 {:.0} p99 {:.0} max {:.0}", v.len(), pct_of(v, 0.5), pct_of(v, 0.9), pct_of(v, 0.95), pct_of(v, 0.99), pct_of(v, 1.0));
             say(format!("AB {} B alternating PUTs: hedge off {} | hedge {} ms {} | hedges {} wins {} | errors {errs}", elen, f(&mut a_off), ab, f(&mut a_on), on.st.hedges.load(std::sync::atomic::Ordering::Relaxed), on.st.hedge_wins.load(std::sync::atomic::Ordering::Relaxed)));
-        } else
-        if let Some((u, h)) = &rep_put { for _ in 0..reps { let t0 = Instant::now(); match t.put_hedged(u, h, &bufs[0]) { Ok(()) => lp.push(t0.elapsed().as_secs_f64() * 1000.0), Err(e) => { errs += 1; eprintln!("rep PUT failed: {e}"); } } } }
+        } else if let Some((u, h)) = &rep_put { for _ in 0..reps { let t0 = Instant::now(); match t.put_hedged(u, h, &bufs[0]) { Ok(()) => lp.push(t0.elapsed().as_secs_f64() * 1000.0), Err(e) => { errs += 1; eprintln!("rep PUT failed: {e}"); } } } }
         if let Some((u, h, off, len, crcs, _)) = &rep_get { for _ in 0..reps { let t0 = Instant::now(); match t.get_verified(u, h, *off, *len, cs as usize, crcs, None) { Ok(_) => lg.push(t0.elapsed().as_secs_f64() * 1000.0), Err(e) => { errs += 1; eprintln!("rep GET failed: {e}"); } } } }
         let f = |v: &mut Vec<f64>| format!("n={} p50 {:.0} p95 {:.0} p99 {:.0} p99.9 {:.0} max {:.0}", v.len(), pct_of(v, 0.5), pct_of(v, 0.95), pct_of(v, 0.99), pct_of(v, 0.999), pct_of(v, 1.0));
         say(format!("REPS {} B hedge={} ms: PUT {} | GET {} | errors {errs} | hedges {} wins {} timeouts {}", elen, t.cfg.hedge.as_millis(), f(&mut lp), f(&mut lg), t.st.hedges.load(std::sync::atomic::Ordering::Relaxed), t.st.hedge_wins.load(std::sync::atomic::Ordering::Relaxed), t.st.timeouts.load(std::sync::atomic::Ordering::Relaxed)));

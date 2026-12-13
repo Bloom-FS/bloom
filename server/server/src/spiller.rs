@@ -45,7 +45,6 @@ pub struct SpillConfig {
     pub hard: i64,
     pub hedge: Duration,
     pub put_timeout: Duration,
-    pub min_extent_bytes: usize,
     pub ino: Option<i64>,
 }
 
@@ -71,7 +70,6 @@ pub fn config_from_env() -> SpillConfig {
             .collect(),
         min_age_ns: u("BLOOMD_SPILL_MIN_AGE_S", 120).max(0) * 1_000_000_000,
         min_chunks: min_chunks as usize,
-        min_extent_bytes: (min_chunks * ck) as usize,
         put_timeout: Duration::from_secs(u("BLOOMD_SPILL_PUT_TIMEOUT_S", 20).max(1) as u64),
         ino: std::env::var("BLOOMD_SPILL_INO").ok().and_then(|v| v.parse().ok()),
         max_chunks: u("BLOOMD_SPILL_MAX_CHUNKS", 140).clamp(1, 279) as usize,
@@ -309,10 +307,10 @@ async fn scan_runs(
     let mut runs: Vec<Run> = Vec::new();
     let mut cur: Option<Run> = None;
     let close = |cur: &mut Option<Run>, runs: &mut Vec<Run>| {
-        if let Some(r) = cur.take() {
-            if r.rows.len() >= cfg.min_chunks {
-                runs.push(r);
-            }
+        if let Some(r) = cur.take()
+            && r.rows.len() >= cfg.min_chunks
+        {
+            runs.push(r);
         }
     };
     loop {
@@ -476,7 +474,7 @@ pub async fn commit_run(fleet: &Fleet, vol: &str, run: &Run, r: &ObjRef, ck: usi
             async move {
                 if ldb
                     .stored_data_generation()
-                    .map_or(true, |g| g.0 < bloom_fs_core::model::CHUNKS_GENERATION)
+                    .is_none_or(|g| g.0 < bloom_fs_core::model::CHUNKS_GENERATION)
                 {
                     return Ok(Outcome::GenerationBelow2);
                 }
@@ -580,7 +578,7 @@ async fn volume_cycle(
         .run(|ldb| async move {
             if ldb
                 .stored_data_generation()
-                .map_or(true, |g| g.0 < bloom_fs_core::model::CHUNKS_GENERATION)
+                .is_none_or(|g| g.0 < bloom_fs_core::model::CHUNKS_GENERATION)
             {
                 return Ok::<_, bloom_fs_core::error::BloomFsError>(None);
             }
@@ -861,15 +859,4 @@ mod tests {
         HARD.store(0, Ordering::Relaxed);
         RESIDENT.store(0, Ordering::Relaxed);
     }
-}
-
-/// One cycle of ONE volume on demand (nothing in this repository calls it): the same code as the scheduler's cycle. Returns the report line and the number of failed extents (PUT or commit errors; conflicts are not failures).
-pub async fn run_once(
-    fleet: &Fleet,
-    store: &Arc<dyn ChunkStore>,
-    vol: &str,
-    cfg: &SpillConfig,
-) -> Result<(String, usize), String> {
-    let alive: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
-    volume_cycle(fleet, store, vol, cfg, &alive).await
 }

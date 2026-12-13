@@ -685,7 +685,7 @@ async fn stream(b: &B, _r: &mut R) {
             return;
         }
         i += 1;
-        if i % 4 == 0 {
+        if i.is_multiple_of(4) {
             if b.publish(ino, i * BLOCK as u64).await.is_err() {
                 println!("STREAM-END (publish)");
                 return;

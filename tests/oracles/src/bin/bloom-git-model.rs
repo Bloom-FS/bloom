@@ -304,7 +304,7 @@ async fn race(g: &G, trials: usize, errs: &mut Vec<String>) {
     for t in 0..trials {
         let mode = t % 3;
         let d = r.mkdir(root, &format!("d{t}")).await.unwrap();
-        let src = r.create(root, &format!("s{t}"), true).await.unwrap();
+        let _src = r.create(root, &format!("s{t}"), true).await.unwrap();
         let inos = if mode > 0 { r.reserve(4).await } else { vec![] };
         let bar = Arc::new(tokio::sync::Barrier::new(4));
         let mut set = tokio::task::JoinSet::new();
@@ -377,10 +377,10 @@ async fn race(g: &G, trials: usize, errs: &mut Vec<String>) {
                     ));
                 }
                 // the orphaned directory keeps answering by number (retention) but holds nothing and takes no name
-                if let Ok(l) = r.list(d).await {
-                    if !l.is_empty() {
-                        errs.push(format!("race trial {t}: removed directory (ino {d}) lists {l:?}"));
-                    }
+                if let Ok(l) = r.list(d).await
+                    && !l.is_empty()
+                {
+                    errs.push(format!("race trial {t}: removed directory (ino {d}) lists {l:?}"));
                 }
                 if let Ok(i) = r.create(d, "late", true).await {
                     errs.push(format!(
@@ -665,16 +665,16 @@ async fn session(mut g: G, s: usize, seed: u64, rounds: usize, sh: Arc<Shared>) 
                 let _ = n; /* rmdir by name needs the name: look it up via objects listing */
                 if let Ok(names) = g.list(objects).await {
                     for xn in names.into_iter().filter(|n| n.len() == 2) {
-                        if let Ok((i, _)) = g.lookup(objects, &xn).await {
-                            if i == d {
-                                match g.rmdir(objects, &xn).await {
-                                    Ok(()) => {
-                                        *o.stat.entry("rmdir-xx-ok").or_default() += 1;
-                                    }
-                                    Err(39) => {}
-                                    Err(2) => {}
-                                    Err(e) => fail!("rmdir objects/{xn}: errno {e}"),
+                        if let Ok((i, _)) = g.lookup(objects, &xn).await
+                            && i == d
+                        {
+                            match g.rmdir(objects, &xn).await {
+                                Ok(()) => {
+                                    *o.stat.entry("rmdir-xx-ok").or_default() += 1;
                                 }
+                                Err(39) => {}
+                                Err(2) => {}
+                                Err(e) => fail!("rmdir objects/{xn}: errno {e}"),
                             }
                         }
                     }
@@ -963,7 +963,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 errs.push(format!("orphans: {what}"));
             }
         };
-        let mut o5: Option<u64> = None;
+        let o5: Option<u64>;
         let od = g.mkdir(repo, "orph").await.unwrap();
         // O1 unlink
         let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();

@@ -263,7 +263,7 @@ impl<'a, S: BitmapSlice> FuseDevWriter<'a, S> {
     }
 
     fn check_available_space(&self, sz: usize) -> io::Result<()> {
-        assert!(self.buffered || self.buf.len() == 0);
+        assert!(self.buffered || self.buf.is_empty());
         if sz > self.available_bytes() {
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -281,7 +281,7 @@ impl<'a, S: BitmapSlice> FuseDevWriter<'a, S> {
     fn do_write(fd: RawFd, data: &[u8]) -> io::Result<usize> {
         write(fd, data).map_err(|e| {
             error! {"fail to write to fuse device fd {}: {}, {:?}", fd, e, data};
-            io::Error::new(io::ErrorKind::Other, format!("{e}"))
+            io::Error::other(format!("{e}"))
         })
     }
 }
@@ -320,7 +320,7 @@ impl<S: BitmapSlice> Write for FuseDevWriter<'_, S> {
                 })
                 .map_err(|e| {
                     error! {"fail to write to fuse device on commit: {}", e};
-                    io::Error::new(io::ErrorKind::Other, format!("{e}"))
+                    io::Error::other(format!("{e}"))
                 })
         }
     }
@@ -328,10 +328,7 @@ impl<S: BitmapSlice> Write for FuseDevWriter<'_, S> {
     /// As this writer can associate multiple writers by splitting, `flush()` can't
     /// flush them all. Disable it!
     fn flush(&mut self) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Other,
-            "Writer does not support flush buffer.",
-        ))
+        Err(io::Error::other("Writer does not support flush buffer."))
     }
 }
 
@@ -523,8 +520,8 @@ mod tests {
         assert_eq!(reader.available_bytes(), 106);
         assert_eq!(reader.bytes_read(), 0);
 
-        let mut buffer = [0 as u8; 64];
-        if let Err(_) = reader.read_exact(&mut buffer) {
+        let mut buffer = [0_u8; 64];
+        if reader.read_exact(&mut buffer).is_err() {
             panic!("read_exact should not fail here");
         }
 
@@ -550,16 +547,16 @@ mod tests {
         assert_eq!(writer.available_bytes(), 106);
         assert_eq!(writer.bytes_written(), 0);
 
-        let mut buffer = [0 as u8; 64];
-        if let Err(_) = writer.write_all(&mut buffer) {
+        let buffer = [0_u8; 64];
+        if writer.write_all(&buffer).is_err() {
             panic!("write_all should not fail here");
         }
 
         assert_eq!(writer.available_bytes(), 42);
         assert_eq!(writer.bytes_written(), 64);
 
-        let mut buffer = [0 as u8; 42];
-        match writer.write(&mut buffer) {
+        let buffer = [0_u8; 42];
+        match writer.write(&buffer) {
             Err(_) => panic!("write should not fail here"),
             Ok(length) => assert_eq!(length, 42),
         }
@@ -580,16 +577,16 @@ mod tests {
         assert_eq!(writer2.available_bytes(), 2);
         assert_eq!(writer2.bytes_written(), 0);
 
-        let mut buffer = [0 as u8; 64];
-        if let Err(_) = writer.write_all(&mut buffer) {
+        let buffer = [0_u8; 64];
+        if writer.write_all(&buffer).is_err() {
             panic!("write_all should not fail here");
         }
 
         assert_eq!(writer.available_bytes(), 42);
         assert_eq!(writer.bytes_written(), 64);
 
-        let mut buffer = [0 as u8; 42];
-        match writer.write(&mut buffer) {
+        let buffer = [0_u8; 42];
+        match writer.write(&buffer) {
             Err(_) => panic!("write should not fail here"),
             Ok(length) => assert_eq!(length, 42),
         }
@@ -603,8 +600,7 @@ mod tests {
         let mut buf = [0u8; 106];
         let mut reader = Reader::<()>::from_fuse_buffer(FuseBuf::new(&mut buf)).unwrap();
 
-        let mut buf2 = Vec::with_capacity(1024);
-        buf2.resize(1024, 0);
+        let mut buf2 = vec![0; 1024];
 
         assert_eq!(
             reader
@@ -630,7 +626,7 @@ mod tests {
         let mut buf = [0u8; 128];
         let mut reader = Reader::<()>::from_fuse_buffer(FuseBuf::new(&mut buf)).unwrap();
 
-        if let Ok(_) = reader.split_at(256) {
+        if reader.split_at(256).is_ok() {
             panic!("successfully split Reader with out of bounds offset");
         }
     }
@@ -644,11 +640,11 @@ mod tests {
         writer.buffered = true;
         assert_eq!(writer.available_bytes(), 106);
 
-        writer.write(&[0x1u8; 4]).unwrap();
+        assert_eq!(writer.write(&[0x1u8; 4]).unwrap(), 4);
         assert_eq!(writer.available_bytes(), 102);
         assert_eq!(writer.bytes_written(), 4);
 
-        let buf = vec![0xdeu8; 64];
+        let buf = [0xdeu8; 64];
         let slices = [
             IoSlice::new(&buf[..32]),
             IoSlice::new(&buf[32..48]),
@@ -675,11 +671,11 @@ mod tests {
         assert_eq!(writer.available_bytes(), 4);
         assert_eq!(other.available_bytes(), 102);
 
-        writer.write(&[0x1u8; 4]).unwrap();
+        assert_eq!(writer.write(&[0x1u8; 4]).unwrap(), 4);
         assert_eq!(writer.available_bytes(), 0);
         assert_eq!(writer.bytes_written(), 4);
 
-        let buf = vec![0xdeu8; 64];
+        let buf = [0xdeu8; 64];
         let slices = [
             IoSlice::new(&buf[..32]),
             IoSlice::new(&buf[32..48]),
@@ -706,11 +702,11 @@ mod tests {
         assert_eq!(writer.available_bytes(), 4);
         assert_eq!(other.available_bytes(), 102);
 
-        writer.write(&[0x1u8; 4]).unwrap();
+        assert_eq!(writer.write(&[0x1u8; 4]).unwrap(), 4);
         assert_eq!(writer.available_bytes(), 0);
         assert_eq!(writer.bytes_written(), 4);
 
-        let buf = vec![0xdeu8; 64];
+        let buf = [0xdeu8; 64];
         let slices = [
             IoSlice::new(&buf[..32]),
             IoSlice::new(&buf[32..48]),
@@ -730,7 +726,7 @@ mod tests {
     fn read_full() {
         let mut buf2 = [0u8; 48];
         let mut reader = Reader::<()>::from_fuse_buffer(FuseBuf::new(&mut buf2)).unwrap();
-        let mut buf = vec![0u8; 64];
+        let mut buf = [0u8; 64];
 
         assert_eq!(
             reader.read(&mut buf[..]).expect("failed to read to buffer"),
@@ -744,10 +740,10 @@ mod tests {
         let mut buf = vec![0x0u8; 48];
         let mut writer = FuseDevWriter::<()>::new(file.as_raw_fd(), &mut buf).unwrap();
 
-        let buf = vec![0xdeu8; 64];
+        let buf = [0xdeu8; 64];
         writer.write(&buf[..]).unwrap_err();
 
-        let buf = vec![0xdeu8; 48];
+        let buf = [0xdeu8; 48];
         assert_eq!(
             writer.write(&buf[..]).expect("failed to write from buffer"),
             48
@@ -760,7 +756,7 @@ mod tests {
         let mut buf = vec![0x0u8; 48];
         let mut writer = FuseDevWriter::<()>::new(file.as_raw_fd(), &mut buf).unwrap();
 
-        let buf = vec![0xdeu8; 48];
+        let buf = [0xdeu8; 48];
         let slices = [
             IoSlice::new(&buf[..32]),
             IoSlice::new(&buf[32..40]),
@@ -1035,7 +1031,7 @@ mod tests {
             assert_eq!(writer.available_bytes(), 4);
             assert_eq!(other.available_bytes(), 102);
 
-            writer.write(&[0x1u8; 4]).unwrap();
+            assert_eq!(writer.write(&[0x1u8; 4]).unwrap(), 4);
             assert_eq!(writer.available_bytes(), 0);
             assert_eq!(writer.bytes_written(), 4);
 

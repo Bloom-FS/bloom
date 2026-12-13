@@ -2,11 +2,11 @@
 //!  1. 1 MiB writes until refused: the refusal is ResourceExhausted + x-errno 122 + x-outcome not-applied, NO x-retryable, immediate (no server-side retry loop)
 //!  2. unlink the file (an orphan, counted for the TTL): a write right away is STILL refused (orphan younger than the grace)
 //!  3. after the grace: the same write succeeds (reclaim-on-demand reaped the orphan), and the metrics say so
-//!  XQ=1 (server with BLOOMD_XATTR=1 and the same 4 MiB limit, FRESH volume): xattr rows count against the quota. 60 kB values on many files until SetXattr is refused (ResourceExhausted, x-errno 122, no x-retryable,
-//!  not-applied, immediate); Remove frees room (a new SetXattr then fits); at the limit unlink of a file with xattrs and rmdir of a directory with xattrs still work (the deletion reserve: the part of the quota kept
-//!  free for operations that delete). That the statistics counters equal the rows is not checked here (compare them by SQL, docs/OPERATIONS.md).
-//!  QUOTA_RESERVE=1 adds step 5 (the deletion reserve for small writes and creates); tests/run-oracles.sh does not set it. OPT20=1 is an accepted old name for it.
-//! usage: VOL=<volume> METRICS=127.0.0.1:19090 [XQ=1] [QUOTA_RESERVE=1] bloom-quota-test <url> <token-file>
+//!     XQ=1 (server with BLOOMD_XATTR=1 and the same 4 MiB limit, FRESH volume): xattr rows count against the quota. 60 kB values on many files until SetXattr is refused (ResourceExhausted, x-errno 122, no x-retryable,
+//!     not-applied, immediate); Remove frees room (a new SetXattr then fits); at the limit unlink of a file with xattrs and rmdir of a directory with xattrs still work (the deletion reserve: the part of the quota kept
+//!     free for operations that delete). That the statistics counters equal the rows is not checked here (compare them by SQL, docs/OPERATIONS.md).
+//!     QUOTA_RESERVE=1 adds step 5 (the deletion reserve for small writes and creates); tests/run-oracles.sh does not set it. OPT20=1 is an accepted old name for it.
+//!     usage: VOL=<volume> METRICS=127.0.0.1:19090 [XQ=1] [QUOTA_RESERVE=1] bloom-quota-test <url> <token-file>
 pub mod pb {
     tonic::include_proto!("bloomfs.v1");
 }
