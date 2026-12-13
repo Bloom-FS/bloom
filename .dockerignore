@@ -1,0 +1,5 @@
+.git
+**/target
+client
+tests
+docs

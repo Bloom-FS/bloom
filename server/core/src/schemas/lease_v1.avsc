@@ -1,0 +1,1 @@
+{"type":"record","name":"Lease","fields":[{"name":"client_id","type":"string"},{"name":"expires_ms","type":"long"},{"name":"epoch","type":"long"},{"name":"started_ms","type":"long"}]}

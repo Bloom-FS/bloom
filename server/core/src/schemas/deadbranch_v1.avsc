@@ -1,0 +1,6 @@
+{"type":"record","name":"DeadBranch","fields":[
+ {"name":"name","type":"string"},
+ {"name":"head_layer","type":"long"},
+ {"name":"base_commit","type":"long"},
+ {"name":"deleted_at_ns","type":"long"}
+]}

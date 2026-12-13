@@ -1,0 +1,5 @@
+# Test code (#[test] functions and #[cfg(test)] modules) may unwrap, expect and panic; the workspace denies them elsewhere
+# (clippy::unwrap_used, expect_used, panic, unreachable, todo, unimplemented: see [workspace.lints.clippy] in Cargo.toml).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

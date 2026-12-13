@@ -1,0 +1,4 @@
+{"type":"record","name":"Dirent","fields":[
+{"name":"layer","type":"long"},{"name":"parent","type":"long"},{"name":"name","type":"string"},
+{"name":"ino","type":"long"},{"name":"kind","type":"long"},{"name":"whiteout","type":"boolean"},
+{"name":"mtime_ns","type":"long","default":0}]}

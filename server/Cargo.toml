@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["store-derive", "store", "core", "server"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+authors = ["The Bloom authors"]
+repository = "https://github.com/Bloom-FS/bloom"
+readme = "../README.md"
+
+# No unwrap() outside tests (clippy.toml at the workspace root: allow-unwrap-in-tests = true).
+[workspace.lints.clippy]
+# No panics in shipped code: a failure is an error the caller handles (test code may: see clippy.toml).
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[workspace.dependencies]
+# Internal crates: a path for the workspace build and a version for crates.io (cargo publish strips the path).
+bloom-fs-store-derive = { path = "store-derive", version = "1.0.0" }
+bloom-fs-store = { path = "store", version = "1.0.0" }
+bloom-fs-core = { path = "core", version = "1.0.0" }
+tracing = "0.1.44"
+prometheus-client = "0.24.0"
+prost = "0.13.5"
+apache-avro = { version = "0.21", default-features = false }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

@@ -1,0 +1,139 @@
+# Release on a tag v<version>: check that the tag matches the crate versions, run the whole CI, publish the crates to
+# crates.io in dependency order, then attach Linux x86_64 binaries to a GitHub release.
+# Needs the repository secret CARGO_REGISTRY_TOKEN (a crates.io API token allowed to publish the six crates).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: Tag matches the crate versions
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (server/rust-toolchain.toml)
+        run: |
+          tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
+          rustup toolchain install "$tc" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - name: Compare
+        run: |
+          want=${GITHUB_REF_NAME#v}; bad=0
+          for m in server/Cargo.toml client/Cargo.toml; do
+            meta=$(cargo metadata --manifest-path "$m" --no-deps --format-version 1)
+            # every publishable package has the tag's version ...
+            while read -r name ver; do
+              echo "$name $ver"; [ "$ver" = "$want" ] || { echo "::error::$name is $ver, the tag says $want"; bad=1; }
+            done < <(jq -r '.packages[] | select(.publish == null) | "\(.name) \(.version)"' <<<"$meta")
+            # ... and requires exactly that version of the other Bloom crates it depends on
+            while read -r name dep req; do
+              [ "$req" = "^$want" ] || { echo "::error::$name requires $dep $req, expected ^$want"; bad=1; }
+            done < <(jq -r '.packages[] | select(.publish == null) | .name as $n | .dependencies[] | select(.path != null and .kind == null) | "\($n) \(.name) \(.req)"' <<<"$meta")
+          done
+          exit $bad
+
+  ci:
+    name: CI
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish to crates.io
+    needs: ci
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc
+        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
+      - name: Rust toolchain (server/rust-toolchain.toml)
+        run: |
+          tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
+          rustup toolchain install "$tc" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - name: Publish in dependency order, waiting for the index between dependents
+        run: |
+          set -euo pipefail
+          [ -n "$CARGO_REGISTRY_TOKEN" ] || { echo "::error::the CARGO_REGISTRY_TOKEN secret is not set"; exit 1; }
+          want=${GITHUB_REF_NAME#v}
+          # is NAME at version $want in the crates.io sparse index? (index path: first two letters / next two / name)
+          indexed() { curl -sf "https://index.crates.io/${1:0:2}/${1:2:2}/$1" | grep -q "\"vers\":\"$want\""; }
+          publish() { dir=$1 name=$2
+            if indexed "$name"; then echo "$name $want is already on crates.io"; return; fi
+            (cd "$dir" && cargo publish --locked -p "$name")
+            for _ in $(seq 1 90); do indexed "$name" && { echo "$name $want is in the index"; return; }; sleep 10; done
+            echo "::error::$name $want is not in the index after 15 minutes"; exit 1
+          }
+          publish server bloom-fs-store-derive
+          publish server bloom-fs-store
+          publish server bloom-fs-core
+          publish server bloom-fs-server
+          publish client bloom-fs-fuse-backend
+          publish client bloom-fs
+
+  binaries:
+    name: Linux x86_64 binaries
+    needs: ci
+    # the oldest supported hosted image: the dynamically linked server then runs on glibc >= 2.35
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc
+        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
+      - name: Rust toolchain (server/rust-toolchain.toml)
+        run: |
+          tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
+          rustup toolchain install "$tc" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - name: Build bloom-server and bloom-mint
+        working-directory: server
+        run: cargo build --release --locked --bin bloom-server --bin bloom-mint
+      - name: Build bloom (static, runs on any x86_64 Linux)
+        run: scripts/build-static-client.sh gnu
+      - name: Package
+        run: |
+          v=${GITHUB_REF_NAME#v}; mkdir -p dist
+          c=bloom-fs-$v-x86_64-linux; s=bloom-fs-server-$v-x86_64-linux
+          mkdir -p "dist/$c" "dist/$s"
+          cp client/target/x86_64-unknown-linux-gnu/release/bloom "dist/$c/"
+          cp server/target/release/bloom-server server/target/release/bloom-mint "dist/$s/"
+          for d in "dist/$c" "dist/$s"; do cp LICENSE-MIT LICENSE-APACHE NOTICE README.md "$d/"; done
+          (cd dist && tar czf "$c.tar.gz" "$c" && tar czf "$s.tar.gz" "$s" && sha256sum ./*.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+
+  github-release:
+    name: GitHub release
+    needs: [publish, binaries]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist
+      - name: Create the release (or update its files on a re-run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "Bloom ${GITHUB_REF_NAME#v}" --generate-notes
+          fi

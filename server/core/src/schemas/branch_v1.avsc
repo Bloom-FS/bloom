@@ -1,0 +1,1 @@
+{"type":"record","name":"Branch","fields":[{"name":"name","type":"string"},{"name":"head_layer","type":"long"},{"name":"base_commit","type":"long"},{"name":"state","type":"string"}]}

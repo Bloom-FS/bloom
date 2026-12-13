@@ -1,0 +1,44 @@
+# cargo-deny configuration shared by the three Cargo workspaces (server/, client/, tests/oracles/).
+#   cargo deny --manifest-path server/Cargo.toml --config deny.toml check
+# (same for client/Cargo.toml and tests/oracles/Cargo.toml; .github/workflows/security.yml runs all three)
+
+[graph]
+# Bloom builds for Linux only (FUSE client, server): platform-specific dependencies of other systems do not count.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+# RustSec advisories: vulnerabilities fail the check; unmaintained and unsound crates too. An accepted advisory goes
+# here with the reason: { id = "RUSTSEC-YYYY-NNNN", reason = "..." }
+ignore = []
+yanked = "warn"
+
+[licenses]
+# Every license found in the three dependency trees (an "A OR B" expression only needs one of them here).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",         # fuse-backend-rs (the fork, Apache-2.0 AND BSD-3-Clause), and a few crates
+    "ISC",                  # ring (Apache-2.0 AND ISC), rustls-webpki, untrusted
+    "Unicode-3.0",          # icu_* and unicode-ident (Unicode data tables)
+    "CDLA-Permissive-2.0",  # webpki-roots: the Mozilla root certificate list
+]
+confidence-threshold = 0.93
+
+[licenses.private]
+# unpublished crates (tests/oracles, publish = false) carry no license obligations of their own
+ignore = true
+
+[bans]
+# Two versions of one crate cost build time and size, not correctness: reported, never fatal.
+multiple-versions = "warn"
+wildcards = "deny"
+# the internal path dependencies (with their crates.io version) are not wildcards
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+# crates.io only: no git dependencies, no other registry.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,0 +1,6 @@
+{"type":"record","name":"Inode","fields":[
+{"name":"layer","type":"long"},{"name":"ino","type":"long"},
+{"name":"mode","type":"long"},{"name":"uid","type":"long"},{"name":"gid","type":"long"},
+{"name":"size","type":"long"},{"name":"nlink","type":"long"},
+{"name":"atime_ns","type":"long"},{"name":"mtime_ns","type":"long"},{"name":"ctime_ns","type":"long"},{"name":"crtime_ns","type":"long"},
+{"name":"generation","type":"long"},{"name":"rdev","type":"long"},{"name":"symlink","type":"string"}]}

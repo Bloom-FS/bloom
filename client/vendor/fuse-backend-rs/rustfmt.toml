@@ -1,0 +1,1 @@
+# Upstream fuse-backend-rs formatting (rustfmt defaults); stops the search for the root rustfmt.toml of Bloom.

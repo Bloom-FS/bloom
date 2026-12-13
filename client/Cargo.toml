@@ -1,0 +1,31 @@
+[workspace]
+members = ["grpc-fs"]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+rust-version = "1.100"
+authors = ["The Bloom authors"]
+repository = "https://github.com/Bloom-FS/bloom"
+# the homepage of the fork vendor/fuse-backend-rs (its `repository` is upstream's)
+homepage = "https://github.com/Bloom-FS/bloom"
+
+# No unwrap() outside tests (clippy.toml at the workspace root: allow-unwrap-in-tests = true). bloom-fs opts in; the
+# vendored fork (vendor/fuse-backend-rs, upstream code) does not, see its NOTICE.
+[workspace.lints.clippy]
+# No panics in shipped code: a failure is an error the caller handles (test code may: see clippy.toml).
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.release]
+debug = 1
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

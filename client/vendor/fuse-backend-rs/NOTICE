@@ -1,0 +1,30 @@
+bloom-fs-fuse-backend
+Copyright (c) 2026 The Bloom authors (the modifications listed below)
+
+This product is a modified version of fuse-backend-rs 0.12.1
+(https://github.com/cloud-hypervisor/fuse-backend-rs, crates.io package `fuse-backend-rs`),
+Copyright the fuse-backend-rs authors: Alibaba Cloud, Ant Group (Ant Financial), Intel Corporation, The Chromium OS Authors,
+Red Hat and the other contributors named in the source files.
+
+It is distributed under the same licenses as fuse-backend-rs: Apache-2.0 AND BSD-3-Clause, as stated in each source
+file's header (LICENSE-APACHE and LICENSE-BSD-3-Clause in this directory). The original copyright and license
+notices are kept in every file.
+
+Modifications by the Bloom authors (2026), against fuse-backend-rs 0.12.1:
+
+1. **Blocking SETLKW** (`src/api/server/sync_io.rs`, one line): the FUSE_SETLKW handler called the filesystem's non-blocking
+   `setlk`, so `fcntl(F_SETLKW)` and a blocking `flock` failed with EAGAIN instead of waiting; it now calls `setlkw`.
+2. **Optional `default_permissions`** (`src/transport/fusedev/linux_session.rs`, about 40 lines added):
+   `FuseSession::set_default_permissions(bool)` (default true, the upstream behaviour) and `set_owner_ids(uid, gid)`, so a
+   personal mount can leave out the kernel's `default_permissions` mount option.
+3. **Unused features removed**: the code of the `async-io`, `virtiofs`, `vhost-user-fs` and macOS `fuse-t` features
+   (`src/*/async_io.rs`, `src/common/{async_file,async_runtime,mpmc}.rs`, `src/abi/virtio_fs.rs`, `src/transport/virtiofs/`,
+   `src/transport/fusedev/fuse_t_session.rs`), their module declarations (in `src/abi/mod.rs`, `src/api/filesystem/mod.rs`,
+   `src/api/server/mod.rs`, `src/api/vfs/mod.rs`, `src/common/mod.rs`, `src/passthrough/mod.rs`, `src/transport/mod.rs`,
+   `src/transport/fusedev/mod.rs`), those features and their optional dependencies in `Cargo.toml`, the upstream test
+   targets (`tests/`), `docs/` and the repository files (Makefile, CI, Cargo.lock, changelog).
+4. **Packaging**: renamed to `bloom-fs-fuse-backend` 1.0.0 (the library keeps the name `fuse_backend_rs`), manifest
+   metadata describing the fork, and a `#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, ...)]` in `src/lib.rs`
+   (upstream code, exempt from Bloom's rule against `unwrap()`, `expect()` and panics).
+
+Every modified source file carries a "Modified by the Bloom authors" header saying what changed.

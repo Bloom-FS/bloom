@@ -1,0 +1,25 @@
+Bloom, a branchable network file system (metadata in PostgreSQL, file contents in an object store).
+Copyright (c) 2026 The Bloom authors
+
+Bloom is licensed under either of the Apache License, Version 2.0 (LICENSE-APACHE) or the MIT license (LICENSE-MIT),
+at your option (SPDX: MIT OR Apache-2.0). This covers the crates bloom-fs-store-derive, bloom-fs-store, bloom-fs-core,
+bloom-fs-server, bloom-fs and the rest of this repository, except the third-party code below.
+
+Third-party code and binaries (versions are pinned by server/Cargo.lock, client/Cargo.lock, tests/oracles/Cargo.lock):
+
+- client/vendor/fuse-backend-rs: the crate bloom-fs-fuse-backend, a MODIFIED FORK of fuse-backend-rs 0.12.1
+  (https://github.com/cloud-hypervisor/fuse-backend-rs, Copyright the fuse-backend-rs authors), licensed under its own
+  terms, Apache-2.0 AND BSD-3-Clause (LICENSE-APACHE and LICENSE-BSD-3-Clause in that directory), not under Bloom's
+  license. Changes by the Bloom authors: blocking SETLKW reaches the filesystem; FuseSession::set_default_permissions /
+  set_owner_ids; the async-io, virtiofs, vhost-user-fs and fuse-t code removed; renamed and repackaged. The list and the
+  reasons: client/vendor/README.md and client/vendor/fuse-backend-rs/NOTICE; each modified file says what changed.
+- Rust crates from crates.io, fetched at build time and not copied into this repository: tokio, tonic, prost, tokio-postgres,
+  apache-avro, ring, rustls, reqwest, serde, ... (MIT and/or Apache-2.0 for nearly all of them, plus BSD-3-Clause, ISC
+  (ring, rustls-webpki, untrusted), Unicode-3.0 (Unicode data tables) and CDLA-Permissive-2.0 (webpki-roots, the Mozilla
+  root certificates); deny.toml lists the accepted licenses and `cargo deny check licenses` checks them; `cargo tree`
+  and the crates' own metadata are the source of truth).
+  Binaries built from this repository (bloom, bloom-server, bloom-mint, release archives, container images) include
+  them, statically linked.
+- PostgreSQL (PostgreSQL License) is NOT part of this repository and is not linked into Bloom: the server talks to it
+  over the network. scripts/bloom-pg.sh installs prebuilt PostgreSQL 18.4 binaries obtained with
+  `mise install postgres@18.4` or from a tarball you give it; compose.yaml and CI use the official postgres:18 image.

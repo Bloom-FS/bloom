@@ -1,0 +1,58 @@
+# Bloom demo: PostgreSQL + an S3 object store (RustFS) + bloom-server, on this machine.
+#   docker compose up -d --build        (the first build compiles the server: a few minutes)
+#   export BLOOM_URL=http://127.0.0.1:38711 BLOOM_TOKEN_FILE=$PWD/deploy/demo.token
+#   bloom demo commit main "first commit" && bloom demo mount ~/bloom-demo
+# Ports are published on 127.0.0.1 only. The server is configured by deploy/bloom.toml. Demo credentials: do not expose this setup.
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: bloom
+      POSTGRES_PASSWORD: bloom
+      POSTGRES_DB: bloom
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "bloom", "-d", "bloom"]
+      interval: 2s
+      retries: 30
+
+  s3:
+    image: rustfs/rustfs:latest
+    environment:
+      RUSTFS_ACCESS_KEY: bloomdemo
+      RUSTFS_SECRET_KEY: bloomdemo-secret
+    ports:
+      - "127.0.0.1:38720:9000"      # clients upload and download file data here (presigned URLs)
+    volumes:
+      - objects:/data
+
+  s3-bucket:                       # creates the bucket once, then exits
+    image: amazon/aws-cli:latest
+    environment:
+      AWS_ACCESS_KEY_ID: bloomdemo
+      AWS_SECRET_ACCESS_KEY: bloomdemo-secret
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ["sh", "-c", "until aws --endpoint-url http://s3:9000 s3 ls >/dev/null 2>&1; do sleep 1; done; aws --endpoint-url http://s3:9000 s3 mb s3://bloom 2>/dev/null; aws --endpoint-url http://s3:9000 s3 ls s3://bloom >/dev/null"]
+    depends_on:
+      - s3
+
+  bloom-server:
+    build: .
+    image: bloom-server
+    command: ["--config", "/etc/bloom/bloom.toml"]
+    volumes:
+      - ./deploy:/etc/bloom:ro
+    ports:
+      - "127.0.0.1:38711:38711"     # gRPC (plaintext: loopback only)
+      - "127.0.0.1:39711:39711"     # Prometheus metrics
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3-bucket:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  objects:

@@ -1,0 +1,7 @@
+# Formatting rules of every Bloom crate (server, client, oracles): `cargo fmt` applies them, CI checks them (`cargo fmt --check`).
+# Stable rustfmt options only. The vendored fork client/vendor/fuse-backend-rs keeps upstream's formatting (its own rustfmt.toml).
+style_edition = "2024"
+max_width = 120
+newline_style = "Unix"
+use_field_init_shorthand = true
+use_try_shorthand = true

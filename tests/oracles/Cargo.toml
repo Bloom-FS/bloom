@@ -1,0 +1,99 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "bloom-oracles"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+autobins = false
+# Test tooling, never published to crates.io.
+publish = false
+license = "MIT OR Apache-2.0"
+description = "gRPC-only behavioural oracles for a bloom-fs server: they speak bloomfs.v1 and nothing else, so they are the acceptance suite of ANY backend"
+
+[dependencies]
+tonic = { version = "0.13", features = ["tls-ring", "transport"] }
+prost = "0.13.5"
+tokio = { version = "1.48.0", features = ["full"] }
+tokio-stream = "0.1"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+base64 = "0.22"
+http = "1"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+[build-dependencies]
+tonic-build = "0.13"
+
+[[bin]]
+name = "bloom-amp"
+path = "src/bin/bloom-amp.rs"
+
+[[bin]]
+name = "bloom-append-model"
+path = "src/bin/bloom-append-model.rs"
+
+[[bin]]
+name = "bloom-batch-model"
+path = "src/bin/bloom-batch-model.rs"
+
+[[bin]]
+name = "bloom-blocks-model"
+path = "src/bin/bloom-blocks-model.rs"
+
+[[bin]]
+name = "bloom-branch-model"
+path = "src/bin/bloom-branch-model.rs"
+
+[[bin]]
+name = "bloom-cancel-model"
+path = "src/bin/bloom-cancel-model.rs"
+
+[[bin]]
+name = "bloom-fs-semantics"
+path = "src/bin/bloom-fs-semantics.rs"
+
+[[bin]]
+name = "bloom-fsx-model"
+path = "src/bin/bloom-fsx-model.rs"
+
+[[bin]]
+name = "bloom-git-model"
+path = "src/bin/bloom-git-model.rs"
+
+[[bin]]
+name = "bloom-linemerge-model"
+path = "src/bin/bloom-linemerge-model.rs"
+
+[[bin]]
+name = "bloom-link-model"
+path = "src/bin/bloom-link-model.rs"
+
+[[bin]]
+name = "bloom-lock-model"
+path = "src/bin/bloom-lock-model.rs"
+
+[[bin]]
+name = "bloom-quota-test"
+path = "src/bin/bloom-quota-test.rs"
+
+[[bin]]
+name = "bloom-rename2-model"
+path = "src/bin/bloom-rename2-model.rs"
+
+[[bin]]
+name = "bloom-ryw-model"
+path = "src/bin/bloom-ryw-model.rs"
+
+[[bin]]
+name = "bloom-xattr-model"
+path = "src/bin/bloom-xattr-model.rs"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

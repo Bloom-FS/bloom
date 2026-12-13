@@ -1,0 +1,1 @@
+{"type":"record","name":"Layer","fields":[{"name":"layer","type":"long"},{"name":"parent","type":"long"},{"name":"frozen","type":"boolean"}]}

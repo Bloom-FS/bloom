@@ -1,0 +1,1 @@
+{"type":"record","name":"Commit","fields":[{"name":"id","type":"long"},{"name":"layer","type":"long"},{"name":"parent1","type":"long"},{"name":"parent2","type":"long"},{"name":"message","type":"string"},{"name":"time_ns","type":"long"}]}

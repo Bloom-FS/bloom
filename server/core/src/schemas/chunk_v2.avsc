@@ -1,0 +1,13 @@
+{"type":"record","name":"Chunk","fields":[
+ {"name":"layer","type":"long"},
+ {"name":"ino","type":"long"},
+ {"name":"idx","type":"long"},
+ {"name":"data","type":"bytes"},
+ {"name":"ext_len","type":"long","default":0},
+ {"name":"ref","type":["null",{"type":"record","name":"ObjRef","fields":[
+   {"name":"sha256","type":"bytes"},
+   {"name":"obj_len","type":"int"},
+   {"name":"off","type":"int"},
+   {"name":"len","type":"int"},
+   {"name":"crc32c","type":"int"}]}],"default":null}
+]}

@@ -1,0 +1,54 @@
+[package]
+name = "bloom-fs-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The Bloom server (bloom-server, bloom-mint): a branchable network file system over gRPC, metadata in PostgreSQL, file contents in S3 or a local directory."
+keywords = ["filesystem", "grpc", "postgresql", "s3", "branching"]
+categories = ["filesystem", "network-programming", "command-line-utilities"]
+autobins = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "bloom-server"
+path = "src/main.rs"
+
+[[bin]]
+name = "bloom-mint"
+path = "src/bin/bloom-mint.rs"
+
+[dependencies]
+bloom-fs-store = { workspace = true }
+bloom-fs-core = { workspace = true }
+tokio-postgres = "0.7"
+tonic = { version = "0.13", features = ["tls-ring", "transport"] }
+prost = "0.13.5"
+tokio = { version = "1.48.0", features = ["full"] }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio-stream = "0.1"
+futures = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+prometheus-client = { workspace = true }
+tower = "0.5"
+http = "1"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+async-trait = "0.1.89"
+httpdate = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# `bloom-server --config` (TOML) and `bloom-server init` (CA + server certificate; ring backend, no aws-lc)
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+
+[build-dependencies]
+tonic-build = "0.13"

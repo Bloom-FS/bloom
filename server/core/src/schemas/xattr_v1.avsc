@@ -1,0 +1,1 @@
+{"type":"record","name":"Xattr","fields":[{"name":"layer","type":"long"},{"name":"ino","type":"long"},{"name":"name","type":"string"},{"name":"value","type":"bytes"},{"name":"deleted","type":"boolean"}]}

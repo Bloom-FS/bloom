@@ -1,0 +1,4 @@
+{"type":"record","name":"DeadLayer","fields":[
+ {"name":"layer","type":"long"},
+ {"name":"since_ns","type":"long"}
+]}

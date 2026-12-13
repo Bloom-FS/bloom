@@ -1,0 +1,1 @@
+{"type":"record","name":"Tag","fields":[{"name":"name","type":"string"},{"name":"commit","type":"long"},{"name":"message","type":"string"},{"name":"time_ns","type":"long"}]}

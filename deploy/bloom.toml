@@ -1,0 +1,35 @@
+# bloom-server configuration of the compose demo (compose.yaml). Environment variables override every key.
+# For a real deployment start from `bloom-server init`, which writes TLS certificates, signed tokens and a config like this one.
+
+[server]
+listen = "0.0.0.0:38711"
+metrics_listen = "0.0.0.0:39711"
+
+[database]
+dsn = "host=postgres user=bloom password=bloom dbname=bloom"
+
+[tls]
+plaintext = "any"                 # demo only: no TLS; "any" allows listening on the container's address, the port is published on 127.0.0.1 only
+
+[auth]
+static_token = true               # demo only: one shared token; use signed tokens in production
+token_file = "demo.token"
+
+[object_store]
+kind = "s3"
+endpoint = "http://s3:9000"                  # how the server reaches the store
+public_endpoint = "http://127.0.0.1:38720"   # how clients reach it (presigned URLs are signed for this one)
+bucket = "bloom"
+region = "us-east-1"
+access_key_id = "bloomdemo"
+secret_access_key = "bloomdemo-secret"
+path_style = true
+signature_version = 4
+
+[volumes]
+block_prefixes = ["*"]            # every volume keeps its file data in the object store
+
+[features]
+tags = true
+branch_gc = true
+xattr = true

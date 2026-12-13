@@ -1,0 +1,36 @@
+# bloom-fs-core: file system semantics over the PostgreSQL store; depends on `bloom-fs-store` only.
+[package]
+name = "bloom-fs-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "File system semantics of the Bloom branchable file system over its PostgreSQL store: layers, branches, commits, three-way and line merges, locks."
+keywords = ["bloom-fs", "filesystem", "branching", "merge", "postgresql"]
+categories = ["filesystem", "database"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The storage layer: record vocabulary, model registry, `Store` trait and its PostgreSQL implementation.
+bloom-fs-store = { workspace = true }
+# `ActionHandler` is an `async_trait`.
+async-trait = "0.1.89"
+futures = "0.3"
+# The `Record` derive needs serde; the item events are JSON.
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1"
+serde_bytes = "0.11"
+thiserror = "2.0.17"
+# Every public function carries `#[instrument]`, and the `Record` derive instruments its impls.
+tracing = { workspace = true }
+tokio = { version = "1.48.0", features = ["rt", "macros", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread", "time"] }
+uuid = { version = "1.18.1", features = ["v4"] }
+

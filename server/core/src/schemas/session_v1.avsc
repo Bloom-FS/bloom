@@ -1,0 +1,2 @@
+{"type":"record","name":"Session","fields":[
+{"name":"session_id","type":"string"},{"name":"last_seq","type":"long"},{"name":"fence","type":"long"}]}

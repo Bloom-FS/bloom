@@ -1,0 +1,1 @@
+{"type":"record","name":"Orphan","fields":[{"name":"layer","type":"long"},{"name":"ino","type":"long"},{"name":"since_ns","type":"long"},{"name":"size","type":"long","default":0}]}

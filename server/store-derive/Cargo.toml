@@ -1,0 +1,23 @@
+[package]
+name = "bloom-fs-store-derive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "derive(Record) for bloom-fs-store, the storage layer of the Bloom branchable file system (internal crate)."
+keywords = ["bloom-fs", "derive", "avro", "record"]
+categories = ["development-tools::procedural-macro-helpers"]
+
+[lints]
+workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.101"
+quote = "1.0.44"
+syn = { version = "2.0.106", features = ["full", "extra-traits"] }

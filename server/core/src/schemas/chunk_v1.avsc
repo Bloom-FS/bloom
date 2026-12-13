@@ -1,0 +1,3 @@
+{"type":"record","name":"Chunk","fields":[
+{"name":"layer","type":"long"},{"name":"ino","type":"long"},{"name":"idx","type":"long"},
+{"name":"data","type":"bytes"}]}

@@ -1,0 +1,5 @@
+{"type":"record","name":"ObjGc","fields":[
+ {"name":"sha","type":"string"},
+ {"name":"state","type":"long"},
+ {"name":"since_ns","type":"long"}
+]}

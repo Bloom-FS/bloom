@@ -1,0 +1,1 @@
+{"type":"record","name":"ClientLock","fields":[{"name":"client_id","type":"string"},{"name":"branch","type":"string"},{"name":"ino","type":"long"},{"name":"cls","type":"long"},{"name":"owner","type":"long"},{"name":"since_ms","type":"long"}]}

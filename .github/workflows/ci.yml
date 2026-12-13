@@ -1,0 +1,187 @@
+# Build, lint and test the three Cargo workspaces (server/, client/, tests/oracles/) on every push and pull request.
+# GitHub-hosted runners have no usable FUSE, so nothing here mounts a volume: the client is tested against its
+# in-process fake server, and the server through the gRPC oracles.
+name: CI
+
+on:
+  push:
+    branches: ["**"]   # tags run this workflow through release.yml
+  pull_request:
+  workflow_dispatch:
+  workflow_call:       # release.yml runs the whole CI before publishing
+
+permissions:
+  contents: read
+
+concurrency:
+  # github.workflow is the caller's name when release.yml calls this workflow, so a release never cancels a CI run
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  fmt:
+    name: Formatting (cargo fmt, rules in rustfmt.toml)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (server/rust-toolchain.toml)
+        run: |
+          tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
+          rustup toolchain install "$tc" --profile minimal --component rustfmt
+          echo "RUSTUP_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - name: cargo fmt --check (server, client with the vendored fork, oracles)
+        run: |
+          for w in server client tests/oracles; do (cd "$w" && cargo fmt --all --check) || exit 1; done
+
+  build:
+    name: Build, clippy, tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc
+        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
+      - name: Rust toolchain (server/rust-toolchain.toml, for all three workspaces)
+        run: |
+          tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
+          rustup toolchain install "$tc" --profile minimal --component clippy
+          echo "RUSTUP_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            server -> target
+            client -> target
+            tests/oracles -> target
+      - name: Build server
+        working-directory: server
+        run: cargo build --release --locked
+      - name: Build client
+        working-directory: client
+        run: cargo build --release --locked
+      - name: Build oracles
+        working-directory: tests/oracles
+        run: cargo build --release --locked
+      - name: Clippy, no unwrap(), expect() or panic outside tests (server)
+        working-directory: server
+        run: cargo clippy --all-targets --release --locked -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable -D clippy::todo -D clippy::unimplemented
+      - name: Clippy, no unwrap(), expect() or panic outside tests (client)
+        working-directory: client
+        run: cargo clippy -p bloom-fs --all-targets --release --locked -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable -D clippy::todo -D clippy::unimplemented
+      - name: Server tests
+        working-directory: server
+        run: cargo test --release --locked
+      - name: Client tests (in-process fake server, no FUSE)
+        working-directory: client
+        run: cargo test --release --locked -p bloom-fs
+      - name: docs/PROTOCOL.md is generated from proto/bloom_fs.proto
+        run: |
+          python3 scripts/gen-protocol-md.py > /tmp/PROTOCOL.md
+          diff -u docs/PROTOCOL.md /tmp/PROTOCOL.md || { echo "::error::docs/PROTOCOL.md is stale: run scripts/gen-protocol-md.py > docs/PROTOCOL.md"; exit 1; }
+
+  postgres:
+    name: PostgreSQL contract tests
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      BLOOMD_TEST_PG_URL: host=127.0.0.1 port=5432 user=postgres password=pw dbname=postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc
+        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
+      - name: Rust toolchain (server/rust-toolchain.toml)
+        run: |
+          tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
+          rustup toolchain install "$tc" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server -> target
+      - name: Store contract tests against PostgreSQL 18
+        working-directory: server
+        # one test at a time: the tests share the database
+        run: cargo test --release --locked -p bloom-fs-core --test pg_conflicts --test pg_slice --test pg_rename_over -- --test-threads=1
+
+  oracles:
+    name: gRPC oracles against bloom-server
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc
+        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
+      - name: Rust toolchain (server/rust-toolchain.toml)
+        run: |
+          tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
+          rustup toolchain install "$tc" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            server -> target
+            tests/oracles -> target
+      - name: Build bloom-server
+        working-directory: server
+        run: cargo build --release --locked --bin bloom-server
+      - name: Build the oracles
+        working-directory: tests/oracles
+        run: cargo build --release --locked
+      - name: Start bloom-server (PostgreSQL service, local directory object store)
+        run: |
+          W=$RUNNER_TEMP/bloom; mkdir -p "$W/objects"
+          head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$W/token"; chmod 600 "$W/token"
+          env BLOOMD_PG_DSN="host=127.0.0.1 port=5432 user=postgres password=pw dbname=postgres" \
+              LISTEN=127.0.0.1:38711 METRICS_LISTEN=127.0.0.1:39711 TOKEN_FILE="$W/token" BLOOMD_PLAINTEXT=1 \
+              BLOOMD_CHUNK_STORE=dir BLOOMD_CHUNK_DIR="$W/objects" \
+              BLOOMD_CHUNK_STANDIN_LISTEN=127.0.0.1:38719 BLOOMD_CHUNK_PUBLIC_URL=http://127.0.0.1:38719 \
+              BLOOMD_XATTR=1 BLOOMD_TAGS=1 RUST_LOG=info,tokio_postgres=warn \
+              server/target/release/bloom-server > "$W/server.log" 2>&1 &
+          echo $! > "$W/server.pid"
+          for _ in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/38711) 2>/dev/null && exit 0; kill -0 "$(cat "$W/server.pid")" || break; sleep 0.5; done
+          echo "::error::bloom-server did not start"; cat "$W/server.log"; exit 1
+      - name: Run fs-semantics, branch-model, git-model, linemerge-model
+        run: |
+          W=$RUNNER_TEMP/bloom; R=tests/oracles/target/release; U=http://127.0.0.1:38711; T=$W/token; rc=0
+          run() { name=$1; shift; echo "::group::$name"; if env "$@" > "$W/$name.out" 2>&1; then r=0; else r=$?; fi
+                  tail -n 40 "$W/$name.out"; echo "::endgroup::"; echo "$name exit=$r"; [ "$r" = 0 ] || { echo "::error::oracle $name exited $r"; rc=1; }; }
+          run fs-semantics VOL=ci-sem ENTRIES=2000 timeout 600 $R/bloom-fs-semantics $U $T
+          run branch-model VOL=ci-br timeout 600 $R/bloom-branch-model $U $T
+          run git-model VOL=ci-git ROUNDS=12 timeout 600 $R/bloom-git-model $U $T
+          run linemerge-model VOL=ci-lm N=20 timeout 600 $R/bloom-linemerge-model $U $T
+          exit $rc
+      - name: Stop bloom-server
+        if: always()
+        run: kill "$(cat "$RUNNER_TEMP/bloom/server.pid")" 2>/dev/null || true
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle-logs
+          path: |
+            ${{ runner.temp }}/bloom/*.log
+            ${{ runner.temp }}/bloom/*.out

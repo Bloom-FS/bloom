@@ -1,0 +1,57 @@
+# Supply-chain checks of the three Cargo workspaces, on every push and weekly (new advisories appear without any
+# change here): cargo-deny with the root deny.toml (advisories, licenses, sources, duplicate versions), and a
+# cargo-outdated report that never fails the run.
+name: Security
+
+on:
+  push:
+  schedule:
+    - cron: "17 5 * * 1"   # Mondays 05:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  cargo-deny:
+    name: cargo-deny (${{ matrix.workspace }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        workspace: [server, client, tests/oracles]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: cargo deny check
+        run: cargo deny --manifest-path ${{ matrix.workspace }}/Cargo.toml --config deny.toml check advisories licenses sources bans
+
+  outdated:
+    name: cargo-outdated report
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (server/rust-toolchain.toml)
+        run: |
+          tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
+          rustup toolchain install "$tc" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-outdated
+      - name: Direct dependencies with newer versions (report only)
+        run: |
+          {
+            echo "## Outdated direct dependencies (report only)"
+            for w in server client tests/oracles; do
+              echo; echo "### $w"; echo '```'
+              (cd "$w" && cargo outdated --workspace --root-deps-only 2>&1) || echo "(cargo outdated failed for $w)"
+              echo '```'
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
