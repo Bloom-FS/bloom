@@ -155,7 +155,7 @@ impl Model {
         }
         self.n
             .get(&root)
-            .map_or(false, |r| r.kids.values().any(|&c| self.is_desc(c, target)))
+            .is_some_and(|r| r.kids.values().any(|&c| self.is_desc(c, target)))
     }
     /// Applies one op; on Err nothing was changed.
     fn apply(&mut self, op: &MOp) -> Result<(), i32> {
@@ -654,13 +654,13 @@ async fn compare(cx: &Cx, m: &Model) -> Vec<String> {
                     if a.nlink != 1 {
                         bad.push(format!("{p}: nlink {} (want 1)", a.nlink));
                     }
-                    if let Some(t) = x.mtime {
-                        if a.mtime_ns != t {
-                            bad.push(format!(
-                                "{p}: mtime model {t} server {} (explicit time not kept)",
-                                a.mtime_ns
-                            ));
-                        }
+                    if let Some(t) = x.mtime
+                        && a.mtime_ns != t
+                    {
+                        bad.push(format!(
+                            "{p}: mtime model {t} server {} (explicit time not kept)",
+                            a.mtime_ns
+                        ));
                     }
                     let mut got_data = Vec::with_capacity(x.data.len());
                     let mut off = 0u64;
@@ -752,7 +752,7 @@ impl Sess {
         let mut v = vec![];
         for d in Self::dirs(m) {
             for (n, &c) in &m.n[&d].kids {
-                if want.map_or(true, |k| m.n[&c].k == k) {
+                if want.is_none_or(|k| m.n[&c].k == k) {
                     v.push((d, n.clone(), c));
                 }
             }
@@ -1549,12 +1549,14 @@ impl Sess {
             let inject = self.rng.pct(18);
             let at = self.rng.below(n as u64 + 1) as usize;
             for i in 0..n {
-                if inject && i == at && bad_at.is_none() {
-                    if let Some((o, e)) = self.bad_op(&w).await {
-                        bad_at = Some((ops.len(), e));
-                        ops.push(o);
-                        continue;
-                    }
+                if inject
+                    && i == at
+                    && bad_at.is_none()
+                    && let Some((o, e)) = self.bad_op(&w).await
+                {
+                    bad_at = Some((ops.len(), e));
+                    ops.push(o);
+                    continue;
                 }
                 if let Some(o) = self.valid_op(&mut w).await {
                     ops.push(o);
@@ -1573,7 +1575,7 @@ impl Sess {
         let desc = format!(
             "seq {seq} ops {}: {}",
             ops.len(),
-            ops.iter().map(|o| short(o)).collect::<Vec<_>>().join(" ; ")
+            ops.iter().map(short).collect::<Vec<_>>().join(" ; ")
         );
         self.note(desc.clone());
         let scen = self.rng.below(100);
@@ -2106,10 +2108,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if s.dead { "DIVERGED" } else { "consistent" }
         );
         for i in s.m.n.keys() {
-            if *i > 1 {
-                if let Some(o) = all_inos.insert(*i, s.name.clone()) {
-                    findings.push(format!("inode {i} exists in two sessions ({o} and {})", s.name));
-                }
+            if *i > 1
+                && let Some(o) = all_inos.insert(*i, s.name.clone())
+            {
+                findings.push(format!("inode {i} exists in two sessions ({o} and {})", s.name));
             }
         }
         findings.extend(s.findings.clone());

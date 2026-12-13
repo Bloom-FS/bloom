@@ -43,7 +43,6 @@ pub struct Metrics {
     pub orphans: Gauge,
     pub orphan_bytes: Gauge,
     pub volumes: Gauge,
-    pub volumes_cap: Gauge,
     pub dangling_entries: Counter,
     pub orphans_created: Counter,
     pub orphans_reaped: Counter,
@@ -89,12 +88,9 @@ pub static METRICS: LazyLock<Arc<Mutex<Metrics>>> = LazyLock::new(|| {
     crate::repack::register(&mut registry);
     // 1 ms .. 300 s (BLOOMD_REQUEST_TIMEOUT_S default): a request that hits the timeout still lands in a bucket of its own
     let latency = Family::<MethodOnly, Histogram>::new_with_constructor(|| {
-        Histogram::new(
-            [
-                0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0,
-            ]
-            .into_iter(),
-        )
+        Histogram::new([
+            0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0,
+        ])
     });
     let calls = Family::<MethodLabels, Counter>::default();
     let conflicts_exhausted = Counter::default();
@@ -323,7 +319,6 @@ pub static METRICS: LazyLock<Arc<Mutex<Metrics>>> = LazyLock::new(|| {
         orphans,
         orphan_bytes,
         volumes,
-        volumes_cap,
         dangling_entries,
         orphans_created,
         orphans_reaped,
@@ -481,14 +476,14 @@ pub fn render() -> String {
     let (n, b, c, r, f) = bloom_fs_core::fsops::orphan_stats();
     m.orphans.set(n);
     m.orphan_bytes.set(b);
-    sync(&m.orphans_created, c as u64);
-    sync(&m.orphans_reaped, r as u64);
-    sync(&m.orphan_fallbacks, f as u64);
+    sync(&m.orphans_created, c);
+    sync(&m.orphans_reaped, r);
+    sync(&m.orphan_fallbacks, f);
     let (held, active, expired, ec) = bloom_fs_core::locks::gauges();
     m.locks_held.set(held as i64);
     m.leases_active.set(active as i64);
-    sync(&m.leases_expired, expired as u64);
-    sync(&m.lock_expired_conflicts, ec as u64);
+    sync(&m.leases_expired, expired);
+    sync(&m.lock_expired_conflicts, ec);
     for (o, op) in bloom_fs_core::locks::OPS.iter().enumerate() {
         for (r, res) in bloom_fs_core::locks::RESULTS.iter().enumerate() {
             sync(
@@ -508,7 +503,7 @@ pub fn render() -> String {
                     ("kind".to_string(), (*kind).to_string()),
                     ("result".to_string(), res.to_string()),
                 ]),
-                v as u64,
+                v,
             );
         }
     }
@@ -545,15 +540,15 @@ pub fn render() -> String {
     }
     let (sf, sr, sbo, sbn) = bloom_fs_core::layersum::failure_stats();
     for (i, v) in [sf, sr, sbo].into_iter().enumerate() {
-        sync(&m.summary_fail[i], v as u64);
+        sync(&m.summary_fail[i], v);
     }
     m.summary_breaker_open.set(sbn as i64);
     let (ns, ne) = bloom_fs_core::layersum::summaries();
     m.layer_summaries.set(ns as i64);
     m.layer_summary_entries.set(ne as i64);
     let (mo, bo) = bloom_fs_core::fsops::merged_stats();
-    sync(&m.batch_merged_ops, mo as u64);
-    sync(&m.batch_barrier_ops, bo as u64);
+    sync(&m.batch_merged_ops, mo);
+    sync(&m.batch_barrier_ops, bo);
     let mut s = String::new();
     let _ = prometheus_client::encoding::text::encode(&mut s, &m.registry);
     relabel(s)

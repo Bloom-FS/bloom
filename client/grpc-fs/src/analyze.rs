@@ -28,10 +28,10 @@ struct Seq {
     area: u8,
 }
 static A: OnceLock<Option<Mutex<Ana>>> = OnceLock::new();
-thread_local! { static CUR_AREA: std::cell::Cell<u8> = std::cell::Cell::new(0); }
+thread_local! { static CUR_AREA: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
 fn on() -> Option<&'static Mutex<Ana>> {
     A.get_or_init(|| {
-        if std::env::var("BLOOM_ANALYZE").map_or(false, |v| v == "1") {
+        if std::env::var("BLOOM_ANALYZE").is_ok_and(|v| v == "1") {
             Some(Mutex::new(Ana::default()))
         } else {
             None

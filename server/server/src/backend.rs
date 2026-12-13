@@ -182,13 +182,8 @@ impl Backend {
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
     }
-    pub fn meta(&self) -> &Arc<RecordMetadata> {
-        &self.meta
-    }
-    pub fn dsn(&self) -> &str {
-        &self.dsn
-    }
     /// (pool connections allowed, open now, idle now): the catalog's session is not counted.
+    #[cfg(test)]
     pub fn pool_stats(&self) -> (usize, usize, usize) {
         let cap = self.limits.max_conns.max(3) - 1;
         (
@@ -411,14 +406,15 @@ impl Backend {
                 },
                 Err(e) => {
                     // a write's permanent error is answered only if what it read still holds (else the error may come from a stale read: redo the body)
-                    if recheck && !e.retryable() && tries < self.limits.max_tries {
-                        if let Err(re) = store.recheck_and_rollback().await {
-                            if re.is_retryable() {
-                                TX_RECHECKS.fetch_add(1, Relaxed);
-                                self.retry_pause(tries).await;
-                                continue;
-                            }
-                        }
+                    if recheck
+                        && !e.retryable()
+                        && tries < self.limits.max_tries
+                        && let Err(re) = store.recheck_and_rollback().await
+                        && re.is_retryable()
+                    {
+                        TX_RECHECKS.fetch_add(1, Relaxed);
+                        self.retry_pause(tries).await;
+                        continue;
                     }
                     let _ = store.rollback().await;
                     if e.retryable() && tries < self.limits.max_tries {
@@ -477,12 +473,6 @@ pub struct Db {
     vol: String,
 }
 impl Db {
-    pub fn vol(&self) -> &str {
-        &self.vol
-    }
-    pub fn backend(&self) -> &Arc<Backend> {
-        &self.be
-    }
     /// Runs `f` in one transaction of the volume; see [`Backend::run`].
     pub async fn run<F, Fut, T, E>(&self, f: F) -> Result<T, E>
     where
@@ -527,11 +517,6 @@ pub struct LocalState {
     pub lease: std::time::Duration,
 }
 impl LocalState {
-    pub fn unknown() -> Self {
-        Self {
-            lease: std::time::Duration::from_secs(30),
-        }
-    }
     pub fn with_lease(lease: std::time::Duration) -> Self {
         Self { lease }
     }

@@ -103,7 +103,6 @@ fn check(b: &[u8]) -> Result<Eol, NotText> {
 }
 
 /// Is this a text version (the cheap checks only)? Used by callers to decide before reading all three versions.
-#[must_use]
 pub fn is_text(b: &[u8]) -> Result<(), NotText> {
     check(b).map(|_| ())
 }
@@ -381,11 +380,11 @@ fn combine(
         };
         let delta = |hs: &[Edit]| -> isize { hs.iter().map(|h| (h.3 - h.2) as isize - (h.1 - h.0) as isize).sum() };
         if gt.is_empty() {
-            out.extend(apply(go, &ol));
+            out.extend(apply(go, ol));
         } else if go.is_empty() {
-            out.extend(apply(gt, &tl));
+            out.extend(apply(gt, tl));
         } else {
-            let (ot, tt) = (apply(go, &ol), apply(gt, &tl));
+            let (ot, tt) = (apply(go, ol), apply(gt, tl));
             if ot == tt {
                 identical += 1;
                 out.extend(ot);
@@ -781,7 +780,7 @@ mod tests {
                     }
                 })
                 .collect();
-            let mut edit = |r: &mut Rng, tag: &str| -> Vec<String> {
+            let edit = |r: &mut Rng, tag: &str| -> Vec<String> {
                 let mut v = base.clone();
                 for q in 0..1 + r.below(4) {
                     let at = r.below(v.len() + 1);
@@ -813,7 +812,7 @@ mod tests {
             let (o, t) = (edit(&mut r, "o"), edit(&mut r, "t"));
             let (b, ob, tb) = (txt(&base), txt(&o), txt(&t));
             let (code, gout) = run_git(&b, &ob, &tb);
-            assert!(code >= 0 && code < 255, "git failed on case {case}: {code}");
+            assert!((0..255).contains(&code), "git failed on case {case}: {code}");
             let mine = merge3(&b, &ob, &tb);
             match (&mine, code == 0, family_b) {
                 (Merge3::Clean { bytes, .. }, true, false) => {
@@ -1001,7 +1000,7 @@ mod tests {
             }
             let (b, ob, tb) = (txt(&base), txt(&o), txt(&t));
             let (gcode, gout) = run_git("--union", &b, &ob, &tb);
-            assert!(gcode >= 0 && gcode < 255, "git failed case {case}");
+            assert!((0..255).contains(&gcode), "git failed case {case}");
             let (pcode, _) = run_git("--diff3", &b, &ob, &tb);
             if pcode > 0 {
                 same_point += 1;
@@ -1054,7 +1053,7 @@ mod tests {
         for case in 0..3000 {
             let n = 1 + r.below(25);
             let base: Vec<String> = (0..n).map(|k| format!("line {k}\n")).collect();
-            let mut blocks = |r: &mut Rng, tag: &str| -> Vec<Vec<String>> {
+            let blocks = |r: &mut Rng, tag: &str| -> Vec<Vec<String>> {
                 let mut b: Vec<Vec<String>> = vec![vec![]; n + 1];
                 for q in 0..1 + r.below(4) {
                     let p = r.below(n + 1);

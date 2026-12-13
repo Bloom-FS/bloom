@@ -29,6 +29,8 @@ struct G {
     vol: String,
     sess: String,
 }
+// Each oracle binary carries its own copy of the shared client helpers, so this one does not use all of them.
+#[allow(dead_code)]
 impl G {
     fn ctx(&self) -> Option<Ctx> {
         Some(Ctx {
@@ -1009,8 +1011,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for t in 0..trials.min(100) {
         let f = g.create(rd, &format!("s{t}"), true).await.unwrap();
         let mut set = tokio::task::JoinSet::new();
-        for k in 0..4usize {
-            let mut c = conns[k].clone();
+        for conn in conns.iter().take(4) {
+            let mut c = conn.clone();
             let nm = format!("s{t}-same");
             set.spawn(async move { c.linkr(f, rd, &nm).await });
         }
@@ -1065,7 +1067,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ------------------------------------------------------------ random hard-link file model
     println!("HARD-LINK FSX: {ops} random ops on one file with several names in 3 directories (seed {seed})");
-    let dirs = vec![
+    let dirs = [
         g.mkdir(root, "fx0").await.unwrap(),
         g.mkdir(root, "fx1").await.unwrap(),
         g.mkdir(root, "fx2").await.unwrap(),
@@ -1106,14 +1108,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let off = rng.below(70_000);
                 let len = rng.below(40_000) as usize;
                 let d: Vec<u8> = (0..len).map(|x| (x as u8) | 1).collect();
-                if g.write(f0, off, &d).await.is_ok() {
-                    if !d.is_empty() {
-                        let end = off as usize + d.len();
-                        if data.len() < end {
-                            data.resize(end, 0);
-                        }
-                        data[off as usize..end].copy_from_slice(&d);
+                if g.write(f0, off, &d).await.is_ok() && !d.is_empty() {
+                    let end = off as usize + d.len();
+                    if data.len() < end {
+                        data.resize(end, 0);
                     }
+                    data[off as usize..end].copy_from_slice(&d);
                 }
                 *cnt.entry("write").or_default() += 1;
             }

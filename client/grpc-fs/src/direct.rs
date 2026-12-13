@@ -126,7 +126,7 @@ fn parse_url(u: &str) -> Result<Url, DErr> {
     } else {
         return Err(derr(Kind::Permanent, "url is neither http nor https"));
     };
-    let (auth, target) = match rest.find(|c| c == '/' || c == '?') {
+    let (auth, target) = match rest.find(['/', '?']) {
         Some(i) => (
             &rest[..i],
             if rest.as_bytes()[i] == b'/' {
@@ -503,9 +503,9 @@ impl Transport {
                 t_wr = t_start.elapsed();
                 read_response(&mut *c.io, method, range, want, out)
             })();
-            if std::env::var("BLOOM_DIRECT_TRACE").map_or(false, |v| {
-                v == "2" || (v == "1" && t_start.elapsed() > Duration::from_secs(2))
-            }) {
+            if std::env::var("BLOOM_DIRECT_TRACE")
+                .is_ok_and(|v| v == "2" || (v == "1" && t_start.elapsed() > Duration::from_secs(2)))
+            {
                 eprintln!(
                     "direct: {method} {} pooled={was_pooled} connect={:.0}ms sent={:.0}ms done={:.0}ms ok={}",
                     redact(url),
@@ -668,7 +668,7 @@ impl Transport {
                     }
                     if len == 0 {
                         let cl = hdr(&r.headers, "content-length").and_then(|v| v.parse::<usize>().ok());
-                        if cl.map_or(true, |c| chunk.len() >= c) {
+                        if cl.is_none_or(|c| chunk.len() >= c) {
                             self.st.bytes_down.fetch_add(got.len() as u64, Relaxed);
                             return Ok(got);
                         }
@@ -822,7 +822,7 @@ pub fn verify(b: &[u8], chunk: usize, crcs: &[u32], sha: Option<&[u8]>) -> Resul
         if chunk == 0 {
             return Err("crc check without a chunk size".into());
         }
-        let n = (b.len() + chunk - 1) / chunk;
+        let n = b.len().div_ceil(chunk);
         if n != crcs.len() {
             return Err(format!("{} chunk slices but {} crc32c values", n, crcs.len()));
         }
@@ -894,9 +894,9 @@ fn read_response(
                 .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         })
         .collect();
-    let mut keep = !hdr(&headers, "connection").map_or(false, |v| v.eq_ignore_ascii_case("close"))
+    let mut keep = !hdr(&headers, "connection").is_some_and(|v| v.eq_ignore_ascii_case("close"))
         && status_line.starts_with("HTTP/1.1");
-    let chunked = hdr(&headers, "transfer-encoding").map_or(false, |v| v.to_ascii_lowercase().contains("chunked"));
+    let chunked = hdr(&headers, "transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
     let cl = hdr(&headers, "content-length").and_then(|v| v.parse::<u64>().ok());
     if method == "HEAD" || status == 204 || status == 304 || (100..200).contains(&status) {
         return Ok((Resp { status, headers }, keep));
@@ -1067,7 +1067,7 @@ pub fn par_map<T: Send, R: Send>(items: Vec<T>, par: usize, f: impl Fn(usize, T)
             .filter_map(|_| {
                 std::thread::Builder::new()
                     .name("bloom-xfer".into())
-                    .spawn_scoped(s, move || work())
+                    .spawn_scoped(s, work)
                     .ok()
             })
             .collect();

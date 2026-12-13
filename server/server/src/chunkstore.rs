@@ -4,8 +4,8 @@
 //!  * [`LocalStore`]: the `mem` and `dir` stand-ins plus a tiny HTTP listener that serves PUT / GET / HEAD / DELETE on the presigned URLs, so a client can run its whole probe
 //!    without S3;
 //!  * metrics (`bloomfs_chunkstore_*`) and the `BLOOMD_CHUNK_STORE` configuration.
-//! Secrets: the access key id and secret come from the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, mounted from a Kubernetes Secret) and are NEVER logged, printed
-//! or put in an error: [`Secret`] has no Display and a redacted Debug. A presigned URL is a bearer: it is never logged either (callers log the bucket and the first 8 hex of a sha).
+//!    Secrets: the access key id and secret come from the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, mounted from a Kubernetes Secret) and are NEVER logged, printed
+//!    or put in an error: [`Secret`] has no Display and a redacted Debug. A presigned URL is a bearer: it is never logged either (callers log the bucket and the first 8 hex of a sha).
 use crate::poison::MutexExt;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -379,12 +379,13 @@ fn pct_decode(s: &str) -> String {
     let mut o = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 3 <= b.len() {
-            if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                o.push(v);
-                i += 3;
-                continue;
-            }
+        if b[i] == b'%'
+            && i + 3 <= b.len()
+            && let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            o.push(v);
+            i += 3;
+            continue;
         }
         o.push(b[i]);
         i += 1;
@@ -809,6 +810,7 @@ impl S3Store {
     }
 }
 /// Runs `f` up to `attempts` times, pausing `delay` between tries, while it fails with a `Transient` store error (5xx, 408, 429, connection errors); a `Permanent` error or a success returns at once.
+#[cfg(test)]
 pub(crate) async fn retry_transient<T, F, Fut>(
     attempts: u32,
     delay: std::time::Duration,
@@ -1359,12 +1361,12 @@ async fn standin_conn(mut s: tokio::net::TcpStream, st: Arc<LocalStore>) -> std:
             };
             let total = data.len();
             let (mut a, mut b, mut code) = (0usize, total, 200);
-            if let Some(r) = hdr.get("range").and_then(|r| r.strip_prefix("bytes=")) {
-                if let Some((x, y)) = r.split_once('-') {
-                    a = x.parse().unwrap_or(0).min(total);
-                    b = y.parse::<usize>().map_or(total, |v| (v + 1).min(total));
-                    code = 206;
-                }
+            if let Some(r) = hdr.get("range").and_then(|r| r.strip_prefix("bytes="))
+                && let Some((x, y)) = r.split_once('-')
+            {
+                a = x.parse().unwrap_or(0).min(total);
+                b = y.parse::<usize>().map_or(total, |v| (v + 1).min(total));
+                code = 206;
             }
             let mut h = vec![("Last-Modified", http_date(lm))];
             if code == 206 {

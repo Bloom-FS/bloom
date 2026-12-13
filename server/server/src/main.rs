@@ -718,9 +718,9 @@ impl Drop for InFlight {
     }
 }
 
-/// Run `$body` (an async block using `ldb`) in one transaction. `$body` is re-run on retry.
 tokio::task_local! { /// the current transaction attempt's (start, open time): read by fsops::batch for its time budget (a task-local: it follows the task across worker threads)
 static ATTEMPT: (std::time::Instant, std::time::Duration); }
+/// Run `$body` (an async block using `ldb`) in one transaction. `$body` is re-run on retry.
 macro_rules! tx {
     ($self:ident, $sid:ident, $w:expr, [$($cap:ident),*], |$ldb:ident, $v:ident| $body:expr) => { tx!(@write true, $self, $sid, $w, [$($cap),*], |$ldb, $v| $body) };
     // `$write` = a WRITE: the whole unit (transaction and commit) runs as a DETACHED task and the RPC only awaits its JoinHandle, so a client that cancels
@@ -925,7 +925,7 @@ fn test_fail_ns(method: &str) -> bool {
     }
     if let Some(n) = n {
         let _ = LEFT.compare_exchange(u64::MAX, n, Relaxed, Relaxed);
-        return LEFT.fetch_update(Relaxed, Relaxed, |x| x.checked_sub(1)).is_ok();
+        return LEFT.try_update(Relaxed, Relaxed, |x| x.checked_sub(1)).is_ok();
     }
     if p <= 0.0 {
         return false;
@@ -1123,7 +1123,7 @@ impl Svc {
     /// begin -> plan -> apply -> swap, once. `optimistic`: the target is not locked until the final swap.
     async fn merge_attempt(
         &self,
-        sid: &String,
+        sid: &str,
         vol: &str,
         src: &str,
         dst: &str,
@@ -1131,7 +1131,7 @@ impl Svc {
         lines: u32,
         t0: std::time::Instant,
     ) -> Result<Attempt, Status> {
-        let sid = sid.clone();
+        let sid = sid.to_owned();
         let (src, dst) = (src.to_string(), dst.to_string());
         // optimistic: the target's writers are held back for the BEGIN transaction too (it freezes the target's head and scans it; against a continuously written target it would conflict until the
         // retries run out: in a test writing 50 and 1,000 files to the target during a merge, begin failed 6 times with 40001 and the merge answered Unavailable). The hold ends as soon as begin returns; the plan and apply phases run unlocked.
@@ -1779,10 +1779,10 @@ impl BloomFs for Svc {
         let t_views = t_all.elapsed();
         let fp = diff_fingerprint(&q.ctx, &q.ref_a, &q.ref_b, &va, &vb);
         let cur = parse_diff_cursor(&q.cursor);
-        if let Some((_, cfp, _)) = &cur {
-            if *cfp != fp {
-                return Err(diff_changed_status());
-            }
+        if let Some((_, cfp, _)) = &cur
+            && *cfp != fp
+        {
+            return Err(diff_changed_status());
         }
         let cached = cur.as_ref().and_then(|(id, _, _)| diff_cache_get(*id, fp));
         let (all, cache_id): (Arc<Vec<fsops::Change>>, u64) = match cached {
@@ -1814,7 +1814,7 @@ impl BloomFs for Svc {
                     let td = Arc::new(todo.clone());
                     let frozen: Vec<bool> = tx!(@write false, self, sid, false, [td], |ldb, v| {
                         let r = &ldb;
-                        let got = futures::future::join_all(td.iter().map(|l| async move { Ok::<_, BloomFsError>(r.load_record::<bloom_fs_core::model::Layer>(&bloom_fs_core::model::Layer::key(*l)?, bloom_fs_store::RecordReadMode::Snapshot).await?.map_or(false, |r| r.frozen)) })).await;
+                        let got = futures::future::join_all(td.iter().map(|l| async move { Ok::<_, BloomFsError>(r.load_record::<bloom_fs_core::model::Layer>(&bloom_fs_core::model::Layer::key(*l)?, bloom_fs_store::RecordReadMode::Snapshot).await?.is_some_and(|r| r.frozen)) })).await;
                         got.into_iter().collect::<Result<Vec<bool>, BloomFsError>>()
                     })?;
                     let mut acc: std::collections::HashMap<i64, Cand> =
@@ -2007,7 +2007,7 @@ impl BloomFs for Svc {
     async fn get_attr(&self, r: Request<GetAttrReq>) -> Result<Response<Attr>, Status> {
         self.auth(&r)?;
         let q = r.into_inner();
-        let sid = sid_of(&q.ctx);
+        let _sid = sid_of(&q.ctx);
         let ino = q.ino as i64;
         let sid = sid_of(&q.ctx);
         let i = rtx!(self, sid, [], |ldb, v| fsops::getattr(&ldb, &v, ino).await)?;
@@ -2066,7 +2066,7 @@ impl BloomFs for Svc {
     async fn read_link(&self, r: Request<GetAttrReq>) -> Result<Response<ReadLinkResp>, Status> {
         self.auth(&r)?;
         let q = r.into_inner();
-        let sid = sid_of(&q.ctx);
+        let _sid = sid_of(&q.ctx);
         let ino = q.ino as i64;
         let sid = sid_of(&q.ctx);
         let i = rtx!(self, sid, [], |ldb, v| fsops::get_inode(&ldb, &v, ino).await)?;
@@ -2094,7 +2094,7 @@ impl BloomFs for Svc {
         let res = tx!(self, sid, true, [q, c], |ldb, v| {
             let qm = fsops::quota_begin_v(&ldb, &v.vol).await?;
             let r = fsops::mknod(&mut ldb, &v, q.parent as i64, &q.name, q.mode, q.rdev, c.uid, c.gid).await?;
-            fsops::quota_end(&ldb, &qm, (64 << 10)).await?;
+            fsops::quota_end(&ldb, &qm, 64 << 10).await?;
             Ok::<_, BloomFsError>(r)
         });
         trace_plain("mknod", &ctx, par, &nm, res.as_ref().ok().map(|i| i.ino as u64), &res);
@@ -2110,7 +2110,7 @@ impl BloomFs for Svc {
         let res = tx!(self, sid, true, [q], |ldb, v| {
             let qm = fsops::quota_begin_v(&ldb, &v.vol).await?;
             let r = fsops::link(&mut ldb, &v, q.ino as i64, q.new_parent as i64, &q.new_name).await?;
-            fsops::quota_end(&ldb, &qm, (64 << 10)).await?;
+            fsops::quota_end(&ldb, &qm, 64 << 10).await?;
             Ok::<_, BloomFsError>(r)
         });
         trace_plain("link", &ctx, par, &nm, Some(q.ino), &res);
@@ -2127,7 +2127,7 @@ impl BloomFs for Svc {
         let res = tx!(self, sid, true, [q, c], |ldb, v| {
             let qm = fsops::quota_begin_v(&ldb, &v.vol).await?;
             let r = fsops::create(&mut ldb, &v, q.parent as i64, &q.name, q.mode, c.uid, c.gid, q.excl).await?;
-            fsops::quota_end(&ldb, &qm, (64 << 10)).await?;
+            fsops::quota_end(&ldb, &qm, 64 << 10).await?;
             Ok::<_, BloomFsError>(r)
         });
         trace_plain("create", &ctx, par, &nm, res.as_ref().ok().map(|i| i.ino as u64), &res);
@@ -2144,7 +2144,7 @@ impl BloomFs for Svc {
         let res = tx!(self, sid, true, [q, c], |ldb, v| {
             let qm = fsops::quota_begin_v(&ldb, &v.vol).await?;
             let r = fsops::mkdir(&mut ldb, &v, q.parent as i64, &q.name, q.mode, c.uid, c.gid).await?;
-            fsops::quota_end(&ldb, &qm, (64 << 10)).await?;
+            fsops::quota_end(&ldb, &qm, 64 << 10).await?;
             Ok::<_, BloomFsError>(r)
         });
         trace_plain("mkdir", &ctx, par, &nm, res.as_ref().ok().map(|i| i.ino as u64), &res);
@@ -2161,7 +2161,7 @@ impl BloomFs for Svc {
         let res = tx!(self, sid, true, [q, c], |ldb, v| {
             let qm = fsops::quota_begin_v(&ldb, &v.vol).await?;
             let r = fsops::symlink(&mut ldb, &v, q.parent as i64, &q.name, &q.target, c.uid, c.gid).await?;
-            fsops::quota_end(&ldb, &qm, (64 << 10)).await?;
+            fsops::quota_end(&ldb, &qm, 64 << 10).await?;
             Ok::<_, BloomFsError>(r)
         });
         trace_plain("symlink", &ctx, par, &nm, res.as_ref().ok().map(|i| i.ino as u64), &res);
@@ -2289,11 +2289,13 @@ impl BloomFs for Svc {
                 fsops::quota_end(&ldb, &qm, fsops::growth_bound(data.len())).await?;
                 Ok::<_, BloomFsError>(r)
             });
-            if let Err(st) = &r {
-                if !reclaimed && is_quota_status(st) && self.reclaim_for_quota(&sid).await {
-                    reclaimed = true;
-                    continue;
-                }
+            if let Err(st) = &r
+                && !reclaimed
+                && is_quota_status(st)
+                && self.reclaim_for_quota(&sid).await
+            {
+                reclaimed = true;
+                continue;
             }
             break r;
         };
@@ -2321,11 +2323,13 @@ impl BloomFs for Svc {
                 fsops::quota_end(&ldb, &qm, fsops::growth_bound(data.len())).await?;
                 Ok::<_, BloomFsError>(r)
             });
-            if let Err(st) = &r {
-                if !reclaimed && is_quota_status(st) && self.reclaim_for_quota(&sid).await {
-                    reclaimed = true;
-                    continue;
-                }
+            if let Err(st) = &r
+                && !reclaimed
+                && is_quota_status(st)
+                && self.reclaim_for_quota(&sid).await
+            {
+                reclaimed = true;
+                continue;
             }
             break r;
         };
@@ -2583,16 +2587,16 @@ impl BloomFs for Svc {
             let outstanding = outstanding_sum(&vol, std::time::Duration::from_secs(u64::from(pol.url_ttl_s)));
             let sid2 = sid.clone();
             let usage = rtx!(self, sid2, [], |ldb, _v| fsops::quota_usage(&ldb).await)?;
-            if let Some((used, nominal)) = usage {
-                if used.saturating_add(outstanding).saturating_add(new_bytes) > nominal {
-                    metrics::quota_refused();
-                    metrics::quota_refused_for(&vol);
-                    chunkstore::count_prepare("refused_quota", q.extents.len() as u64);
-                    return Err(quota_status(
-                        used.saturating_add(outstanding).saturating_add(new_bytes),
-                        nominal,
-                    ));
-                }
+            if let Some((used, nominal)) = usage
+                && used.saturating_add(outstanding).saturating_add(new_bytes) > nominal
+            {
+                metrics::quota_refused();
+                metrics::quota_refused_for(&vol);
+                chunkstore::count_prepare("refused_quota", q.extents.len() as u64);
+                return Err(quota_status(
+                    used.saturating_add(outstanding).saturating_add(new_bytes),
+                    nominal,
+                ));
             }
             if outstanding.saturating_add(new_bytes) > pol.outstanding_cap {
                 chunkstore::count_prepare("refused_cap", q.extents.len() as u64);
@@ -2736,11 +2740,13 @@ impl BloomFs for Svc {
                 fsops::quota_end(&ldb, &qm, bytes + (rows + 1) * 512 + (64 << 10)).await?;
                 Ok::<_, BloomFsError>(r)
             });
-            if let Err(st) = &r {
-                if !reclaimed && is_quota_status(st) && self.reclaim_for_quota(&sid).await {
-                    reclaimed = true;
-                    continue;
-                }
+            if let Err(st) = &r
+                && !reclaimed
+                && is_quota_status(st)
+                && self.reclaim_for_quota(&sid).await
+            {
+                reclaimed = true;
+                continue;
             }
             break r;
         };
@@ -2852,11 +2858,13 @@ impl BloomFs for Svc {
                 .await?;
                 Ok::<_, BloomFsError>(r)
             });
-            if let Err(st) = &r {
-                if !reclaimed && is_quota_status(st) && self.reclaim_for_quota(&sid).await {
-                    reclaimed = true;
-                    continue;
-                }
+            if let Err(st) = &r
+                && !reclaimed
+                && is_quota_status(st)
+                && self.reclaim_for_quota(&sid).await
+            {
+                reclaimed = true;
+                continue;
             }
             break r;
         };
@@ -3213,27 +3221,29 @@ impl BloomFs for Svc {
                 }
                 Ok::<_, BloomFsError>(out)
             });
-            if let Err(st) = &r {
-                if !reclaimed && is_quota_status(st) && self.reclaim_for_quota(&sid).await {
-                    reclaimed = true;
-                    continue;
-                }
+            if let Err(st) = &r
+                && !reclaimed
+                && is_quota_status(st)
+                && self.reclaim_for_quota(&sid).await
+            {
+                reclaimed = true;
+                continue;
             }
             break r;
         };
-        if let Err(st) = &res {
-            if st.metadata().get("x-batch-slow").is_some() {
-                let (v, s) = ctx_ids(&ctx);
-                warn_slow_batch(
-                    &v,
-                    &s,
-                    ops.len(),
-                    payload,
-                    st,
-                    t_batch.elapsed().as_millis(),
-                    metrics::permit_wait_ms(),
-                );
-            }
+        if let Err(st) = &res
+            && st.metadata().get("x-batch-slow").is_some()
+        {
+            let (v, s) = ctx_ids(&ctx);
+            warn_slow_batch(
+                &v,
+                &s,
+                ops.len(),
+                payload,
+                st,
+                t_batch.elapsed().as_millis(),
+                metrics::permit_wait_ms(),
+            );
         }
         if trace_on() {
             let (v, s) = ctx_ids(&ctx);
@@ -3247,7 +3257,7 @@ impl BloomFs for Svc {
                 let (kind, parent, name, ino) = op_desc(o);
                 let (rino, r) = match &res {
                     Ok(out) => (
-                        out.results.get(i).and_then(|a| a.as_ref()).map(|a| a.ino as i64),
+                        out.results.get(i).and_then(|a| a.as_ref()).map(|a| a.ino),
                         if out.replayed {
                             "ok(replayed,not executed)".to_string()
                         } else {
@@ -3274,7 +3284,7 @@ impl BloomFs for Svc {
         let out = res?;
         if !out.replayed {
             for o in ops.iter() {
-                metrics::batch_op(&op_desc(o).0.to_string());
+                metrics::batch_op(op_desc(o).0);
             }
         }
         Ok(Response::new(BatchResp {
@@ -3300,7 +3310,7 @@ impl BloomFs for Svc {
         let cid = self.bound(&q.client_id)?;
         let mut lost_any = false;
         let out = loop {
-            let res = ltx!(self, sid, [cid], |ldb, _b| { locks::renew_lease(&mut ldb, &cid).await });
+            let res = ltx!(self, sid, [cid], |ldb, _b| locks::renew_lease(&mut ldb, &cid).await);
             match res {
                 Ok(o) if o.pending => {
                     lost_any = true;
@@ -3390,7 +3400,7 @@ impl BloomFs for Svc {
             q.start,
             q.end,
         );
-        let res = ltx!(@existing self, sid, [cid], |ldb, b| { locks::get_lock(&mut ldb, &b, ino, &cid, epoch, owner, cls, t, s0, e0).await });
+        let res = ltx!(@existing self, sid, [cid], |ldb, b| locks::get_lock(&mut ldb, &b, ino, &cid, epoch, owner, cls, t, s0, e0).await);
         locks::note_call(
             1,
             match &res {
@@ -3425,7 +3435,8 @@ impl BloomFs for Svc {
         let cid = self.bound(&q.client_id)?;
         let (ino, owner) = (q.ino as i64, q.owner);
         let cls = if q.all_classes { None } else { Some(q.cls as i64) };
-        let res = ltx!(@existing self, sid, [cid], |ldb, b| { locks::release_owner(&mut ldb, &b, &cid, owner, ino, cls).await });
+        let res =
+            ltx!(@existing self, sid, [cid], |ldb, b| locks::release_owner(&mut ldb, &b, &cid, owner, ino, cls).await);
         locks::note_call(2, if res.is_ok() { 0 } else { 3 });
         if trace_on() {
             let (v, s) = ctx_ids(&q.ctx);
@@ -3441,8 +3452,7 @@ impl BloomFs for Svc {
         let cid = self.bound(&q.client_id)?;
         let mut total = 0;
         loop {
-            let res =
-                ltx!(@existing self, sid, [cid], |ldb, _b| { locks::release_client_page(&mut ldb, &cid, 500).await });
+            let res = ltx!(@existing self, sid, [cid], |ldb, _b| locks::release_client_page(&mut ldb, &cid, 500).await);
             match res {
                 Ok((n, more)) => {
                     total += n;
@@ -3456,7 +3466,7 @@ impl BloomFs for Svc {
                 }
             }
         }
-        let res = ltx!(@existing self, sid, [cid], |ldb, _b| { locks::end_lease(&mut ldb, &cid).await });
+        let res = ltx!(@existing self, sid, [cid], |ldb, _b| locks::end_lease(&mut ldb, &cid).await);
         locks::note_call(3, if res.is_ok() { 0 } else { 3 });
         if trace_on() {
             let (v, s) = ctx_ids(&q.ctx);
@@ -3548,10 +3558,10 @@ impl BloomFs for Svc {
 /// The DSN without its password, for messages: `password=...` (key/value form) and `user:password@` (URL form) become `***`.
 fn redact_dsn(dsn: &str) -> String {
     if let Some((scheme, rest)) = dsn.split_once("://") {
-        if let Some((cred, host)) = rest.split_once('@') {
-            if let Some((user, _)) = cred.split_once(':') {
-                return format!("{scheme}://{user}:***@{host}");
-            }
+        if let Some((cred, host)) = rest.split_once('@')
+            && let Some((user, _)) = cred.split_once(':')
+        {
+            return format!("{scheme}://{user}:***@{host}");
         }
         return dsn.to_string();
     }
@@ -3745,12 +3755,12 @@ fn kick_summaries(fleet: &Arc<Fleet>, sem: &Arc<tokio::sync::Semaphore>, v: &fso
 /// Scans a FROZEN layer (inodes, then dirents) in pages of 3000 rows, one read transaction per page; None when it holds more than MAX_ROWS_PER_LAYER rows.
 async fn build_summary(fleet: &Arc<Fleet>, vol: &str, layer: i64) -> Result<Option<layersum::LayerSummary>, String> {
     // test hook only (never set in a deployment): builds fail during the first N seconds of the process, to prove the breaker and the recovery
-    if let Ok(n) = std::env::var("BLOOMD_TEST_SUMMARY_FAIL_FOR_S") {
-        if let Ok(n) = n.parse::<u64>() {
-            static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-            if T0.get_or_init(std::time::Instant::now).elapsed().as_secs() < n {
-                return Err("injected failure (BLOOMD_TEST_SUMMARY_FAIL_FOR_S)".into());
-            }
+    if let Ok(n) = std::env::var("BLOOMD_TEST_SUMMARY_FAIL_FOR_S")
+        && let Ok(n) = n.parse::<u64>()
+    {
+        static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        if T0.get_or_init(std::time::Instant::now).elapsed().as_secs() < n {
+            return Err("injected failure (BLOOMD_TEST_SUMMARY_FAIL_FOR_S)".into());
         }
     }
     let db = fleet.db(vol);
@@ -3913,6 +3923,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn serve(loaded: Option<config::Loaded>) -> Result<(), Box<dyn std::error::Error>> {
     // Err = a process-wide provider is already installed: TLS uses that one
+    // rustls 0.23.48 deprecates its ring provider (no post-quantum key exchange); moving to aws-lc-rs is a separate decision
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     tracing_subscriber::fmt()
         .with_env_filter(env("RUST_LOG", "info,tokio_postgres=warn"))
@@ -3959,8 +3971,8 @@ async fn serve(loaded: Option<config::Loaded>) -> Result<(), Box<dyn std::error:
         tracing::warn!(target: "bloom_block_einval", vol, ino, reason, detail, "CommitBlock entry refused EINVAL");
     }));
     let _ = fsops::BLOCK_ENOENT_HOOK.set(Box::new(|vol, reason, ino| { blockstats::count_enoent(reason); tracing::info!(target: "bloom_block_enoent", vol, ino, reason, "CommitBlock entry answered ENOENT (the rest of the block applies)"); }));
-    let _ = fsops::QUOTA_REFUSED_HOOK.set(Box::new(|vol| metrics::quota_refused_for(vol)));
-    let _ = fsops::QUOTA_HOOK.set(Box::new(|vol, used, limit| metrics::quota_observe(vol, used, limit)));
+    let _ = fsops::QUOTA_REFUSED_HOOK.set(Box::new(metrics::quota_refused_for));
+    let _ = fsops::QUOTA_HOOK.set(Box::new(metrics::quota_observe));
     {
         let reserve: u64 = env("BLOOMD_QUOTA_RESERVE_BYTES", "8388608").parse().unwrap_or(8 << 20);
         fsops::set_quota_reserve(reserve);
@@ -4218,7 +4230,10 @@ async fn lock_sweeper(fleet: Arc<Fleet>, ready: Arc<std::sync::Mutex<std::collec
         // every ~60 s: pick up block markers another server wrote after this process provisioned the volume
         {
             static CYCLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            if CYCLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 6 == 0 {
+            if CYCLE
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .is_multiple_of(6)
+            {
                 for vol in &vols {
                     if blockstats::is_block_volume(vol) {
                         continue;

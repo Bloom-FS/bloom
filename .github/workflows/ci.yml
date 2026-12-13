@@ -65,12 +65,19 @@ jobs:
       - name: Build oracles
         working-directory: tests/oracles
         run: cargo build --release --locked
-      - name: Clippy, no unwrap(), expect() or panic outside tests (server)
+      - name: Clippy, no warning, no unwrap(), expect() or panic outside tests (server)
         working-directory: server
-        run: cargo clippy --all-targets --release --locked -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable -D clippy::todo -D clippy::unimplemented
-      - name: Clippy, no unwrap(), expect() or panic outside tests (client)
+        run: cargo clippy --all-targets --release --locked -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable -D clippy::todo -D clippy::unimplemented
+      - name: Clippy, no warning, no unwrap(), expect() or panic outside tests (client)
         working-directory: client
-        run: cargo clippy -p bloom-fs --all-targets --release --locked -- -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable -D clippy::todo -D clippy::unimplemented
+        run: cargo clippy -p bloom-fs --all-targets --release --locked -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable -D clippy::todo -D clippy::unimplemented
+      # the vendored fork keeps its own lint table (it allows unwrap() and co.): checked on its own, warnings only
+      - name: Clippy, no warning (vendored FUSE fork)
+        working-directory: client
+        run: cargo clippy -p bloom-fs-fuse-backend --all-targets --release --locked -- -D warnings
+      - name: Clippy, no warning (oracles)
+        working-directory: tests/oracles
+        run: cargo clippy --all-targets --release --locked -- -D warnings
       - name: Server tests
         working-directory: server
         run: cargo test --release --locked

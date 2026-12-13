@@ -328,7 +328,7 @@ impl B {
                     .expect("readdir")
                     .into_inner();
                 for e in &r.entries {
-                    let a = e.attr.clone().unwrap();
+                    let a = e.attr.unwrap();
                     let p = format!("{path}/{}", e.name);
                     cookie = e.name.clone();
                     let kind = a.mode & 0o170_000;
@@ -1869,9 +1869,7 @@ fn oracle(base: &Tree, ours: &Tree, theirs: &Tree) -> Result<Tree, String> {
         } else {
             match (b, o, t) {
                 (None, Some(x), Some(y)) if x.kind == y.kind => {
-                    if x.kind == Kind::Dir {
-                        Some(x.clone())
-                    } else if x == y {
+                    if x.kind == Kind::Dir || x == y {
                         Some(x.clone())
                     } else {
                         return Err(format!("{p}: both created"));
@@ -2183,7 +2181,7 @@ async fn random_model(base: &B, vol: &str, seed: u64, steps: usize, nbranch: usi
                     );
                     bump!("symlink");
                 }
-                10 | 11 | 12 | 13 => {
+                10..=13 => {
                     // xattr ops on files and directories created by this branch's own naming (never the shared `s*` names: two independent creations of one name are two inodes)
                     let xs: Vec<&String> = any
                         .iter()
@@ -2562,7 +2560,7 @@ async fn random_model(base: &B, vol: &str, seed: u64, steps: usize, nbranch: usi
                     let want_r = render(&brs[&dst].tree);
                     if after != want_r {
                         let fd = first_diff(&after, &want_r);
-                        let pth = fd.split(|c| c == ':' || c == ' ').next().unwrap_or("").to_string();
+                        let pth = fd.split([':', ' ']).next().unwrap_or("").to_string();
                         let mut ino_diag = String::new();
                         if ovl() {
                             let mut hh = c.with(if dst == "main" { "" } else { &dst });

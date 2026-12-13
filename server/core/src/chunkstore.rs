@@ -107,7 +107,7 @@ pub fn object_key(volume: &str, sha256: &[u8]) -> Option<String> {
 #[must_use]
 pub fn extent_len_ok(len: u64, chunk_size: u64) -> bool {
     chunk_size > 0
-        && len % chunk_size == 0
+        && len.is_multiple_of(chunk_size)
         && (u64::from(EXTENT_MIN_CHUNKS)..=u64::from(EXTENT_MAX_CHUNKS)).contains(&(len / chunk_size))
 }
 
@@ -154,11 +154,10 @@ pub fn plan_segments(
             len: l,
             kind: SegKind::Hole,
         }) = out.last_mut()
+            && *o + u64::from(*l) == offset
         {
-            if *o + u64::from(*l) == offset {
-                *l += len;
-                return;
-            }
+            *l += len;
+            return;
         }
         out.push(SegSpec {
             offset,
@@ -235,12 +234,13 @@ pub fn plan_segments(
 pub fn group_runs(refs: &[(i64, crate::model::ObjRef)]) -> Vec<(Vec<u8>, i64, i64, Vec<usize>)> {
     let mut runs: Vec<(Vec<u8>, i64, i64, Vec<usize>)> = Vec::new();
     for (i, (_, r)) in refs.iter().enumerate() {
-        if let Some((sha, off, len, members)) = runs.last_mut() {
-            if *sha == r.sha256 && *off + *len == i64::from(r.off) {
-                *len += i64::from(r.len);
-                members.push(i);
-                continue;
-            }
+        if let Some((sha, off, len, members)) = runs.last_mut()
+            && *sha == r.sha256
+            && *off + *len == i64::from(r.off)
+        {
+            *len += i64::from(r.len);
+            members.push(i);
+            continue;
         }
         runs.push((r.sha256.clone(), i64::from(r.off), i64::from(r.len), vec![i]));
     }
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(segs.len(), 1, "one object, contiguous: one Remote");
         assert_eq!(
             segs[0].len,
-            100_000.min(120_000 - 20_000),
+            120_000 - 20_000,
             "chunk 3 is clipped by the file size (the segment ends at EOF)"
         );
         assert!(matches!(&segs[0].kind, SegKind::Remote { obj_off: 0, crcs, .. } if crcs.len() == 4));
@@ -395,6 +395,5 @@ mod tests {
         assert!(extent_len_ok(279 * 30_000, 30_000));
         assert!(!extent_len_ok(280 * 30_000, 30_000));
         assert!(!extent_len_ok(32 * 30_000 + 1, 30_000));
-        assert!(279 * 30_000 <= 8 << 20);
     }
 }

@@ -27,6 +27,8 @@ struct G {
     vol: String,
     sess: String,
 }
+// Each oracle binary carries its own copy of the shared client helpers, so this one does not use all of them.
+#[allow(dead_code)]
 impl G {
     fn ctx(&self) -> Option<Ctx> {
         Some(Ctx {

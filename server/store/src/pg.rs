@@ -503,7 +503,7 @@ impl PgVolume {
                 let g: Vec<String> = (0..sp.group.len()).map(|i| format!("g{i} bigint")).collect();
                 let gp: Vec<String> = (0..sp.group.len()).map(|i| format!("g{i}")).collect();
                 // append-only deltas (no unique key, so concurrent writers never wait on one another); bloom_fold() compacts them
-                ddl.push_str(&format!("CREATE TABLE IF NOT EXISTS {t} ({}, shard int, v bigint NOT NULL) WITH (fillfactor=100, autovacuum_vacuum_scale_factor=0.0, autovacuum_vacuum_threshold=200); CREATE INDEX IF NOT EXISTS \"{}_g\" ON {t} ({}); ", g.join(", "), format!("ix_{}", sp.name), gp.join(", "), t = self.idx_tbl(sp.name)));
+                ddl.push_str(&format!("CREATE TABLE IF NOT EXISTS {t} ({}, shard int, v bigint NOT NULL) WITH (fillfactor=100, autovacuum_vacuum_scale_factor=0.0, autovacuum_vacuum_threshold=200); CREATE INDEX IF NOT EXISTS \"ix_{}_g\" ON {t} ({}); ", g.join(", "), sp.name, gp.join(", "), t = self.idx_tbl(sp.name)));
             }
         }
         ddl.push_str(&format!("CREATE TABLE IF NOT EXISTS {} (name text PRIMARY KEY, cnt bigint NOT NULL, bytes bigint NOT NULL); CREATE TABLE IF NOT EXISTS {} (name text NOT NULL, cnt bigint NOT NULL, bytes bigint NOT NULL) WITH (autovacuum_vacuum_scale_factor=0.0, autovacuum_vacuum_threshold=500, autovacuum_vacuum_cost_delay=0);", self.stats_tbl("stats"), self.stats_tbl("stats_delta")));
@@ -625,7 +625,7 @@ impl ScanRec {
                 _ => false,
             },
         };
-        start && end && self.last.as_ref().map_or(true, |l| at(l, |o| o != Greater))
+        start && end && self.last.as_ref().is_none_or(|l| at(l, |o| o != Greater))
     }
 }
 
@@ -1126,10 +1126,7 @@ impl Inner {
         } // one lock order for every transaction
         let mut out = Vec::new();
         for rt in missing {
-            let sql = format!(
-                "SELECT {}.bloom_require(to_regclass($1) IS NULL)",
-                format!("\"{}\"", self.vol.schema)
-            );
+            let sql = format!("SELECT \"{}\".bloom_require(to_regclass($1) IS NULL)", self.vol.schema);
             out.push(Write {
                 st: self.stmt(&sql).await?,
                 params: vec![Box::new(self.tbl(&rt))],
@@ -1260,15 +1257,6 @@ impl Inner {
             );
         }
         self.conn.stmt(self.vol.epoch(), sql).await.map_err(|e| self.pgerr(e))
-    }
-    fn pgtype(e: &ElementOwned) -> Result<&'static str, RecordError> {
-        Ok(match e {
-            ElementOwned::Int(_) => "bigint",
-            ElementOwned::String(_) => "text COLLATE \"C\"",
-            ElementOwned::Bytes(_) => "bytea",
-            ElementOwned::Bool(_) => "boolean",
-            _ => return Err(unsup("pg: unsupported primary-key element type")),
-        })
     }
     fn param(e: &ElementOwned) -> Result<Box<dyn ToSql + Sync + Send>, RecordError> {
         Ok(match e {
@@ -1493,10 +1481,11 @@ impl Inner {
     async fn stats_snapshot(&self) -> Result<(Option<u64>, i64, i64), RecordError> {
         // one snapshot per volume for every connection: valid while no commit with writes landed since it was read, and for at most `stats_ttl`
         let seen = self.vol.commits.load(Acquire);
-        if let Some(s) = *self.vol.stats.lock_unpoisoned() {
-            if s.commits == seen && s.at.elapsed() < stats_ttl() {
-                return Ok((s.quota, s.cnt, s.bytes));
-            }
+        if let Some(s) = *self.vol.stats.lock_unpoisoned()
+            && s.commits == seen
+            && s.at.elapsed() < stats_ttl()
+        {
+            return Ok((s.quota, s.cnt, s.bytes));
         }
         let st = self.stmt(&format!("SELECT (SELECT quota FROM bloom_meta.volumes WHERE id = $1), COALESCE(sum(cnt), 0)::bigint, COALESCE(sum(bytes), 0)::bigint FROM (SELECT cnt, bytes FROM {} UNION ALL SELECT cnt, bytes FROM {}) x", self.stats_tbl("stats"), self.stats_tbl("stats_delta"))).await?;
         let rows = self.read_query(&st, &[&self.vol.volume]).await?;
@@ -1666,7 +1655,7 @@ impl Inner {
         let mut ps: Params = pk.iter().map(Self::param).collect::<Result<_, _>>()?;
         let sum = SPECS.iter().find(|s| s.rtype == rt && s.kind == Kind::Sum);
         let mut next = n + 1;
-        let (gsh, ver_p) = match sum {
+        let (gsh, ()) = match sum {
             Some(sp) => {
                 let g = Self::field_i64(data_value, sp.group[0]).ok_or_else(|| unsup("pg: index group missing"))?;
                 ps.push(Box::new(g));
@@ -1676,7 +1665,6 @@ impl Inner {
             }
             None => (None, ()),
         };
-        let _ = ver_p;
         let vc = if let Guard::Cas(v) = guard {
             ps.push(Box::new(v));
             next += 1;

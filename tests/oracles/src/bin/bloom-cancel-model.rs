@@ -30,6 +30,8 @@ struct G {
     vol: String,
     sess: String,
 }
+// Each oracle binary carries its own copy of the shared client helpers, so this one does not use all of them.
+#[allow(dead_code)]
 impl G {
     fn ctx(&self) -> Option<Ctx> {
         Some(Ctx {
@@ -300,22 +302,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // reads: (task, start_us, value)
     let reads: Arc<Mutex<Vec<(usize, u64, u64)>>> = Arc::new(Mutex::new(vec![]));
     let mut readers = vec![];
-    for t in 0..tasks {
+    for (t, &reg_t) in regs.iter().enumerate().take(tasks) {
         for _ in 0..2 {
             let (mut rg, stop, reads, reg) = (
                 mk(a[1].clone(), token.clone(), vol.clone()).await,
                 stop.clone(),
                 reads.clone(),
-                regs[t],
+                reg_t,
             );
             readers.push(tokio::spawn(async move {
                 let mut local = vec![];
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     let s = t0.elapsed().as_micros() as u64;
-                    if let Ok(d) = rg.read_all(reg).await {
-                        if d.len() >= 8 {
-                            local.push((t, s, u64::from_le_bytes(d[..8].try_into().unwrap())));
-                        }
+                    if let Ok(d) = rg.read_all(reg).await
+                        && d.len() >= 8
+                    {
+                        local.push((t, s, u64::from_le_bytes(d[..8].try_into().unwrap())));
                     }
                 }
                 reads.lock().unwrap().extend(local);
@@ -329,13 +331,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let obs: Arc<Mutex<Vec<(usize, u64, u64)>>> = Arc::new(Mutex::new(vec![])); // (task, observed commit at us, value)
     let counts = Arc::new(Mutex::new([0u64; 3])); // acked, cancelled but committed, not committed
     let mut ws = vec![];
-    for t in 0..tasks {
+    for (t, &reg_t) in regs.iter().enumerate().take(tasks) {
         let (mut w, mut o, obs, counts, reg, url, token, vol) = (
             mk(a[1].clone(), token.clone(), vol.clone()).await,
             mk(a[1].clone(), token.clone(), vol.clone()).await,
             obs.clone(),
             counts.clone(),
-            regs[t],
+            reg_t,
             a[1].clone(),
             token.clone(),
             vol.clone(),
@@ -352,8 +354,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     inos = w.reserve(500).await;
                 }
                 let ino = inos.pop().unwrap();
-                let v = (i as u64 + 1) | ((t as u64 + 1) << 40) & 0; // strictly increasing per task
-                let v = i as u64 + 1;
+                let v = i as u64 + 1; // strictly increasing per task
                 let name = format!("m{t}-{i}");
                 let q = BatchReq {
                     ctx: w.ctx(),

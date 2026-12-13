@@ -29,6 +29,8 @@ struct G {
     vol: String,
     sess: String,
 }
+// Each oracle binary carries its own copy of the shared client helpers, so this one does not use all of them.
+#[allow(dead_code)]
 impl G {
     fn ctx(&self) -> Option<Ctx> {
         Some(Ctx {
@@ -236,7 +238,6 @@ impl G {
 const S_IFMT: u32 = 0o170000;
 const S_IFDIR: u32 = 0o040000;
 const S_IFREG: u32 = 0o100000;
-const S_IFLNK: u32 = 0o120000;
 struct Rep {
     fails: Vec<String>,
     devs: Vec<String>,
@@ -459,7 +460,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         g.rename(d, "f3", d, "f5", 4).await
     ));
     let _ = g.rename(d, "f5", d, "f3", 0).await;
-    let (da, db) = (g.mkdir(d, "da").await.unwrap(), g.mkdir(d, "db").await.unwrap());
+    let (da, _db) = (g.mkdir(d, "da").await.unwrap(), g.mkdir(d, "db").await.unwrap());
     let dne = g.mkdir(d, "dne").await.unwrap();
     g.create(dne, "inside", true).await.unwrap();
     r.ok(
@@ -603,10 +604,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let (es, eof) = g.page(pd, &cookie, limit, plus).await.unwrap();
             pages += 1;
             for e in &es {
-                if let Some(l) = seen.last() {
-                    if &e.name <= l {
-                        if &e.name == l { dup += 1 } else { order_bad += 1 }
-                    }
+                if let Some(l) = seen.last()
+                    && &e.name <= l
+                {
+                    if &e.name == l { dup += 1 } else { order_bad += 1 }
                 }
                 if plus && (e.attr.is_none() || e.attr.as_ref().map(|a| a.ino) != Some(e.ino)) {
                     attr_bad += 1;
@@ -1024,10 +1025,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let mut okn = 0;
     for n in odd {
-        if let Ok(i) = g.create(nd, n, true).await {
-            if g.lookup(nd, n).await.map(|x| x.0) == Ok(i) {
-                okn += 1;
-            }
+        if let Ok(i) = g.create(nd, n, true).await
+            && g.lookup(nd, n).await.map(|x| x.0) == Ok(i)
+        {
+            okn += 1;
         }
     }
     let listed = {
@@ -1062,7 +1063,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (es, _) = g.page(nd, "", 1000, false).await.unwrap();
         es.len()
     };
-    r.dev(res.is_ok(), format!("create of a name with INVALID UTF-8 (0xff 0xfe) sent as bytes: {} (code {:?}); entries in the dir unchanged: {}", if res.is_ok() { "accepted" } else { "rejected" }, res.as_ref().err().map(|e| e.code()), listed2 == listed.len() + 2 - 0 || listed2 == listed.len()), "the proto field is `string name`: protobuf requires UTF-8, the server's decoder refuses the request and the record keys are strings too. git/tar names with invalid UTF-8 cannot be stored as they are: the CLIENT must map them (a reversible escape) or fail with EILSEQ");
+    r.dev(res.is_ok(), format!("create of a name with INVALID UTF-8 (0xff 0xfe) sent as bytes: {} (code {:?}); entries in the dir unchanged: {}", if res.is_ok() { "accepted" } else { "rejected" }, res.as_ref().err().map(|e| e.code()), listed2 == (listed.len() + 2) || listed2 == listed.len()), "the proto field is `string name`: protobuf requires UTF-8, the server's decoder refuses the request and the record keys are strings too. git/tar names with invalid UTF-8 cannot be stored as they are: the CLIENT must map them (a reversible escape) or fail with EILSEQ");
     // ------------------------------------------------------------------ (7) statfs
     println!("F: statfs");
     let s =
@@ -1082,7 +1083,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "statfs: {} blocks of {} B ({} MiB), free {}, avail {}, files {}, ffree {}, namelen {}: sane",
             s.blocks,
             s.bsize,
-            s.blocks * u64::from(s.bsize) >> 20,
+            (s.blocks * u64::from(s.bsize)) >> 20,
             s.bfree,
             s.bavail,
             s.files,

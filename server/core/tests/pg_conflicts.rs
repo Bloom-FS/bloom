@@ -56,21 +56,6 @@ macro_rules! txn {
     }};
 }
 
-/// One attempt, no retry: the commit result as it is.
-macro_rules! once {
-    ($s:expr, $body:expr) => {{
-        $s.begin().await.unwrap();
-        let r: Res<_> = async { $body }.await;
-        match r {
-            Ok(v) => $s.commit().await.map(|()| v).map_err(BloomFsError::from),
-            Err(e) => {
-                $s.rollback().await.ok();
-                Err(e)
-            }
-        }
-    }};
-}
-
 async fn setup(dsn: &str, tag: &str) -> (String, PgStore, View) {
     let schema = format!("conf_{tag}_{}", std::process::id());
     fsops::set_fixes(true, true);
@@ -98,9 +83,9 @@ async fn setup(dsn: &str, tag: &str) -> (String, PgStore, View) {
         generation: ModelGeneration(CHUNKS_GENERATION),
     }));
     let mut s = open(dsn, &schema).await;
-    let (r, _) = txn!(s, { fsops::init_volume(&mut s).await });
+    let (r, _) = txn!(s, fsops::init_volume(&mut s).await);
     r.unwrap();
-    let (v, _) = txn!(s, { fsops::branch_view(&s, "conf", "main").await });
+    let (v, _) = txn!(s, fsops::branch_view(&s, "conf", "main").await);
     (schema, s, v.unwrap())
 }
 
@@ -117,7 +102,7 @@ async fn lost_update_is_impossible_for_a_row_read_then_written() {
     for _ in 0..sessions {
         let (dsn, schema) = (dsn.clone(), schema.clone());
         hs.push(Box::pin(async move {
-            let mut c = open(&dsn, &schema).await;
+            let c = open(&dsn, &schema).await;
             let mut retries = 0;
             for _ in 0..per {
                 // read the inode (serializable), add one to its size, write it back: the textbook lost update
@@ -204,7 +189,7 @@ async fn inode_blocks_never_overlap() {
             let mut c = open(&dsn, &schema).await;
             let mut firsts = Vec::new();
             for _ in 0..10 {
-                let (r, _) = txn!(c, { fsops::reserve_ino_block(&mut c, 1024).await });
+                let (r, _) = txn!(c, fsops::reserve_ino_block(&mut c, 1024).await);
                 firsts.push(r.unwrap());
             }
             firsts
@@ -224,8 +209,8 @@ async fn inode_blocks_never_overlap() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_row_read_serializable_and_changed_before_commit_fails_the_commit() {
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "frozen").await;
-    let mut b = open(&dsn, &schema).await;
+    let (schema, a, _v) = setup(&dsn, "frozen").await;
+    let b = open(&dsn, &schema).await;
     // A reads layer 1 (serializable) and writes something ELSE; B freezes layer 1 in between and commits: A's commit must fail, a read conflict
     a.begin().await.unwrap();
     let l = a
@@ -281,8 +266,8 @@ async fn a_row_read_serializable_and_changed_before_commit_fails_the_commit() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_key_read_as_absent_and_created_by_someone_else_fails_the_commit() {
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "phantom").await;
-    let mut b = open(&dsn, &schema).await;
+    let (schema, a, _v) = setup(&dsn, "phantom").await;
+    let b = open(&dsn, &schema).await;
     let key = Dirent::key(1, 1, "newcomer".to_string()).unwrap();
     a.begin().await.unwrap();
     assert!(
@@ -329,8 +314,8 @@ async fn a_key_read_as_absent_and_created_by_someone_else_fails_the_commit() {
 #[tokio::test(flavor = "current_thread")]
 async fn snapshot_reads_do_not_conflict() {
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "snap").await;
-    let mut b = open(&dsn, &schema).await;
+    let (schema, a, _v) = setup(&dsn, "snap").await;
+    let b = open(&dsn, &schema).await;
     a.begin().await.unwrap();
     let _ = a
         .load_record::<Layer>(&Layer::key(fsops::ROOT_LAYER).unwrap(), RecordReadMode::Snapshot)
@@ -367,8 +352,8 @@ async fn snapshot_reads_do_not_conflict() {
 async fn a_range_read_is_a_conflict_when_a_row_appears_in_it_and_never_against_itself() {
     use bloom_fs_store::{ElementOwned, RawScanEndKey, RawScanStartKey, ScanLimit};
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "range").await;
-    let mut b = open(&dsn, &schema).await;
+    let (schema, a, _v) = setup(&dsn, "range").await;
+    let b = open(&dsn, &schema).await;
     let d = |parent: i64, name: &str| Dirent {
         layer: 1,
         parent,
@@ -379,7 +364,7 @@ async fn a_range_read_is_a_conflict_when_a_row_appears_in_it_and_never_against_i
         mtime_ns: 1,
     };
     // one dirent so the table exists
-    let (r, _) = txn!(b, { b.store_record(&d(5, "seed")).await.map_err(BloomFsError::from) });
+    let (r, _) = txn!(b, b.store_record(&d(5, "seed")).await.map_err(BloomFsError::from));
     r.unwrap();
     let range = || {
         (
@@ -440,8 +425,8 @@ async fn a_range_read_is_a_conflict_when_a_row_appears_in_it_and_never_against_i
 async fn scan_write_scan_does_not_conflict_with_itself_and_a_scanned_row_rewritten_is_compare_and_set() {
     use bloom_fs_store::{ElementOwned, RawScanEndKey, RawScanStartKey, ScanLimit};
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "selfscan").await;
-    let mut b = open(&dsn, &schema).await;
+    let (schema, a, _v) = setup(&dsn, "selfscan").await;
+    let b = open(&dsn, &schema).await;
     let d = |parent: i64, name: &str, ino: i64| Dirent {
         layer: 1,
         parent,
@@ -535,8 +520,8 @@ async fn scan_write_scan_does_not_conflict_with_itself_and_a_scanned_row_rewritt
 async fn two_check_then_insert_transactions_on_one_range_cannot_both_commit() {
     use bloom_fs_store::{ElementOwned, RawScanEndKey, RawScanStartKey, ScanLimit};
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "skew").await;
-    let mut b = open(&dsn, &schema).await;
+    let (schema, a, _v) = setup(&dsn, "skew").await;
+    let b = open(&dsn, &schema).await;
     let d = |name: &str| Dirent {
         layer: 1,
         parent: 5,
@@ -546,7 +531,7 @@ async fn two_check_then_insert_transactions_on_one_range_cannot_both_commit() {
         whiteout: false,
         mtime_ns: 1,
     };
-    let (r, _) = txn!(a, { a.store_record(&d("seed")).await.map_err(BloomFsError::from) });
+    let (r, _) = txn!(a, a.store_record(&d("seed")).await.map_err(BloomFsError::from));
     r.unwrap();
     let (mut both, mut one) = (0, 0);
     for round in 0..40 {
@@ -598,7 +583,7 @@ async fn two_check_then_insert_transactions_on_one_range_cannot_both_commit() {
 async fn statistics_follow_inserts_updates_and_deletes() {
     use bloom_fs_store::Store;
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "stats").await;
+    let (schema, a, _v) = setup(&dsn, "stats").await;
     let d = |name: &str, ino: i64| Dirent {
         layer: 1,
         parent: 77,
@@ -631,10 +616,10 @@ async fn statistics_follow_inserts_updates_and_deletes() {
     let base = stat(&a).await;
     let tb = truth(&a, &schema).await;
     assert_eq!(base, tb, "start");
-    let (r, _) = txn!(a, { a.store_record(&d("x", 1)).await.map_err(BloomFsError::from) });
+    let (r, _) = txn!(a, a.store_record(&d("x", 1)).await.map_err(BloomFsError::from));
     r.unwrap();
     assert_eq!(stat(&a).await, truth(&a, &schema).await, "after a blind insert");
-    let (r, _) = txn!(a, { a.store_record(&d("x", 2)).await.map_err(BloomFsError::from) });
+    let (r, _) = txn!(a, a.store_record(&d("x", 2)).await.map_err(BloomFsError::from));
     r.unwrap(); // blind update of an existing row
     assert_eq!(stat(&a).await, truth(&a, &schema).await, "after a blind update");
     let (r, _) = txn!(a, {
@@ -666,7 +651,7 @@ async fn statistics_follow_inserts_updates_and_deletes() {
         truth(&a, &schema).await,
         "after insert + update in one transaction"
     );
-    let (r, _) = txn!(a, { a.delete_record(&d("x", 3)).await.map_err(BloomFsError::from) });
+    let (r, _) = txn!(a, a.delete_record(&d("x", 3)).await.map_err(BloomFsError::from));
     r.unwrap();
     assert_eq!(stat(&a).await, truth(&a, &schema).await, "after a delete");
     println!(
@@ -880,7 +865,7 @@ async fn a_writer_whose_head_was_frozen_after_it_read_the_branch_must_retry() {
     fsops::create(&mut a, &va, ROOT_INO, "late", 0o100_644, 0, 0, true)
         .await
         .unwrap();
-    let (r, tries) = txn!(b, { fsops::commit(&mut b, "main", "c", 0).await });
+    let (r, tries) = txn!(b, fsops::commit(&mut b, "main", "c", 0).await);
     r.unwrap();
     assert_eq!(
         tries, 1,
@@ -916,7 +901,7 @@ async fn a_writer_whose_writes_were_sent_early_by_a_scan_still_validates_its_bra
         .await
         .unwrap();
     fsops::ext_bytes(&a).await.unwrap(); // the quota re-check's index scan: every buffered write leaves now
-    let (r, tries) = txn!(b, { fsops::commit(&mut b, "main", "c", 0).await });
+    let (r, tries) = txn!(b, fsops::commit(&mut b, "main", "c", 0).await);
     r.unwrap();
     assert_eq!(tries, 1, "the writer holds no lock the commit needs");
     let frozen = layer_rows(&b, &schema, l).await;
@@ -955,7 +940,7 @@ async fn a_commit_waits_for_a_writer_that_validated_first_and_contains_its_rows(
         .unwrap();
     let drive = async {
         wait_for_lock_wait(&w, pa).await; // A validated (share lock on the branch row) and waits at its inode write
-        let commit_b = async { txn!(b, { fsops::commit(&mut b, "main", "c", 0).await }) };
+        let commit_b = async { txn!(b, fsops::commit(&mut b, "main", "c", 0).await) };
         let release = async {
             wait_for_lock_wait(&w, pb).await;
             x.client().batch_execute("ROLLBACK").await.unwrap();
@@ -1021,7 +1006,7 @@ async fn dent_ino(s: &mut PgStore, parent: i64, name: &str) -> Option<i64> {
 async fn scan_own_write_scan_then_commit_with_nothing_buffered_commits_at_once() {
     use bloom_fs_store::ScanLimit;
     let Some(dsn) = test_dsn() else { return };
-    let (_schema, mut a, _v) = setup(&dsn, "rsa").await;
+    let (_schema, a, _v) = setup(&dsn, "rsa").await;
     let (r, _) = txn!(a, {
         a.store_record(&dent(5, "one", 1)).await?;
         a.store_record(&dent(5, "two", 2)).await?;
@@ -1062,8 +1047,8 @@ async fn scan_own_write_scan_then_commit_with_nothing_buffered_commits_at_once()
 async fn scan_own_write_scan_then_commit_with_nothing_buffered_still_detects_a_concurrent_insert() {
     use bloom_fs_store::ScanLimit;
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "rsb").await;
-    let mut b = open(&dsn, &schema).await;
+    let (schema, a, _v) = setup(&dsn, "rsb").await;
+    let b = open(&dsn, &schema).await;
     let (r, _) = txn!(b, {
         b.store_record(&dent(5, "one", 1)).await?;
         b.store_record(&dent(5, "two", 2)).await?;
@@ -1164,8 +1149,8 @@ async fn data_writes_interleaved_with_the_quota_index_scan_commit_at_once() {
 async fn the_range_check_compares_exact_keys_and_versions() {
     use bloom_fs_store::ScanLimit;
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "rex").await;
-    let mut b = open(&dsn, &schema).await;
+    let (schema, a, _v) = setup(&dsn, "rex").await;
+    let b = open(&dsn, &schema).await;
     let (r, _) = txn!(b, {
         for n in ["a", "b", "c"] {
             b.store_record(&dent(7, n, 70)).await?;
@@ -1242,8 +1227,8 @@ async fn the_range_check_compares_exact_keys_and_versions() {
 async fn a_delete_plus_an_insert_in_a_scanned_range_is_a_conflict_even_when_count_and_versions_match() {
     use bloom_fs_store::ScanLimit;
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "rsd").await;
-    let mut b = open(&dsn, &schema).await;
+    let (schema, a, _v) = setup(&dsn, "rsd").await;
+    let b = open(&dsn, &schema).await;
     let (r, _) = txn!(b, {
         b.store_record(&dent(5, "a", 1)).await.map_err(BloomFsError::from)
     });
@@ -1279,7 +1264,7 @@ async fn a_delete_plus_an_insert_in_a_scanned_range_is_a_conflict_even_when_coun
 async fn a_key_seen_absent_by_a_scan_is_not_overwritten_or_deleted_when_another_transaction_inserted_it() {
     use bloom_fs_store::ScanLimit;
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "rse").await;
+    let (schema, a, _v) = setup(&dsn, "rse").await;
     let mut b = open(&dsn, &schema).await;
     let (r, _) = txn!(b, {
         b.store_record(&dent(7, "seed", 1)).await?;
@@ -1418,7 +1403,7 @@ async fn reads_the_commit_cannot_recheck_are_refused_when_serializable() {
         ElementOwned, RawScanEndKey, RawScanStartKey, RecordError, ScanLimit, ScanProperty, TupleRange,
     };
     let Some(dsn) = test_dsn() else { return };
-    let (schema, mut a, _v) = setup(&dsn, "rev").await;
+    let (_schema, a, _v) = setup(&dsn, "rev").await;
     let (r, _) = txn!(a, {
         for n in ["a", "b", "c"] {
             a.store_record(&dent(9, n, 90)).await?;
@@ -1578,16 +1563,14 @@ async fn a_repeated_merge_is_up_to_date_not_a_new_merge() {
     })
     .0
     .unwrap();
-    txn!(s, { fsops::create_branch(&mut s, "main", "exp").await })
-        .0
-        .unwrap();
+    txn!(s, fsops::create_branch(&mut s, "main", "exp").await).0.unwrap();
     let ve = view!("exp");
     txn!(s, {
         fsops::create(&mut s, &ve, ROOT_INO, "g", 0o100644, 0, 0, true).await
     })
     .0
     .unwrap();
-    txn!(s, { fsops::unlink(&mut s, &ve, ROOT_INO, "f").await }).0.unwrap();
+    txn!(s, fsops::unlink(&mut s, &ve, ROOT_INO, "f").await).0.unwrap();
     assert_eq!(
         begin_name(&begin!()),
         "fast_forward",
@@ -1655,7 +1638,7 @@ async fn a_repeated_merge_is_up_to_date_not_a_new_merge() {
     };
     let mut pl = merge::Planner::new(job.clone());
     loop {
-        let out = txn!(s, { pl.step(&s).await }).0.unwrap();
+        let out = txn!(s, pl.step(&s).await).0.unwrap();
         if !pl.absorb(out).unwrap() {
             break;
         }
@@ -1663,14 +1646,12 @@ async fn a_repeated_merge_is_up_to_date_not_a_new_merge() {
     assert!(pl.conflicts.is_empty(), "no conflict expected");
     let (work, mut pos) = (pl.work.clone(), (0usize, 0i64));
     while pos.0 < work.len() {
-        pos = txn!(s, { merge::apply_step(&mut s, &job, &work, pos).await })
-            .0
-            .unwrap();
+        pos = txn!(s, merge::apply_step(&mut s, &job, &work, pos).await).0.unwrap();
     }
-    txn!(s, { merge::finish(&mut s, &job).await }).0.unwrap();
+    txn!(s, merge::finish(&mut s, &job).await).0.unwrap();
     let vm = view!("main");
     assert!(
-        txn!(s, { fsops::lookup(&s, &vm, ROOT_INO, "e").await }).0.is_ok(),
+        txn!(s, fsops::lookup(&s, &vm, ROOT_INO, "e").await).0.is_ok(),
         "the source's file arrived"
     );
     for i in 0..3 {
@@ -1689,7 +1670,7 @@ async fn a_repeated_merge_is_up_to_date_not_a_new_merge() {
     .unwrap();
     match begin!() {
         Begin::UpToDate => panic!("a new file on the source is not up to date"),
-        Begin::Job(j) => txn!(s, { merge::abort(&mut s, &j).await }).0.unwrap(),
+        Begin::Job(j) => txn!(s, merge::abort(&mut s, &j).await).0.unwrap(),
         _ => {}
     }
     let _ = schema;
@@ -1723,9 +1704,7 @@ async fn a_target_with_only_bookkeeping_fast_forwards_with_changed_paths() {
             .unwrap()
         };
     }
-    txn!(s, { fsops::create_branch(&mut s, "main", "exp").await })
-        .0
-        .unwrap();
+    txn!(s, fsops::create_branch(&mut s, "main", "exp").await).0.unwrap();
     // main's head after the fork: only an orphan row and a tombstone (what the fork's commit and the sweeper leave when main had deleted a file)
     let head = branch!("main").head_layer;
     txn!(s, {
@@ -1768,7 +1747,7 @@ async fn a_target_with_only_bookkeeping_fast_forwards_with_changed_paths() {
     })
     .0
     .unwrap();
-    match txn!(s, { merge::begin(&mut s, &vol, "exp", "main", false).await })
+    match txn!(s, merge::begin(&mut s, &vol, "exp", "main", false).await)
         .0
         .unwrap()
     {
@@ -1801,7 +1780,7 @@ async fn a_target_with_only_bookkeeping_fast_forwards_with_changed_paths() {
     );
     let vm = view!("main");
     assert!(
-        txn!(s, { fsops::lookup(&s, &vm, ROOT_INO, "a").await }).0.is_ok(),
+        txn!(s, fsops::lookup(&s, &vm, ROOT_INO, "a").await).0.is_ok(),
         "the source's files are on main"
     );
     s.drop_schema().await.unwrap();

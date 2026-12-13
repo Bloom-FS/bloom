@@ -1073,7 +1073,7 @@ pub async fn raise_ino_counter(ldb: &mut impl Store, floor: i64) -> R<()> {
     let cur = ldb
         .load_record::<Counter>(&Counter::key("ino".into())?, RecordReadMode::Serializable)
         .await?;
-    if cur.as_ref().map_or(true, |c| c.value < floor) {
+    if cur.as_ref().is_none_or(|c| c.value < floor) {
         ldb.store_record(&Counter {
             name: "ino".into(),
             value: floor,
@@ -1164,7 +1164,7 @@ pub async fn init_volume(ldb: &mut impl Store) -> R<()> {
         let cur = ldb
             .load_record::<Counter>(&Counter::key(name.into())?, RecordReadMode::Serializable)
             .await?;
-        if cur.as_ref().map_or(true, |c| c.value < floor) {
+        if cur.as_ref().is_none_or(|c| c.value < floor) {
             ldb.store_record(&Counter {
                 name: name.into(),
                 value: floor,
@@ -1254,19 +1254,19 @@ pub async fn readdir(
             }
         }
         for (name, d) in merged {
-            if let Some(b) = &bound {
-                if name.as_str() > b.as_str() {
-                    break;
-                }
+            if let Some(b) = &bound
+                && name.as_str() > b.as_str()
+            {
+                break;
             }
             if out.len() == limit {
                 let last_dead = fill_plus(ldb, v, plus, &mut out).await?;
                 // a page whose entries were ALL dead must not come back empty with `eof` false (the client would ask for the same cookie again): go on past them
-                if out.is_empty() {
-                    if let Some(n) = last_dead {
-                        cur = n;
-                        continue 'outer;
-                    }
+                if out.is_empty()
+                    && let Some(n) = last_dead
+                {
+                    cur = n;
+                    continue 'outer;
                 }
                 return Ok((out, false));
             }
@@ -1329,10 +1329,8 @@ pub(crate) async fn eff_rows(ldb: &impl Store, v: &View, ino: i64, first: i64, l
         .map(|l| async move {
             let cacheable = *FROZEN_ON && Some(l) != head;
             let k: FrozenKey = (v.vol.clone(), l, 2, ino, format!("{first}:{last}"));
-            if cacheable {
-                if let Some(FrozenEnt::Rows(r)) = frozen_get(&k) {
-                    return Ok::<_, BloomFsError>(r);
-                }
+            if cacheable && let Some(FrozenEnt::Rows(r)) = frozen_get(&k) {
+                return Ok::<_, BloomFsError>(r);
             }
             let l = &l;
             let start = RawScanStartKey::From(vec![
@@ -2095,15 +2093,14 @@ pub(crate) async fn put_chunk(ldb: &mut impl Store, v: &View, ino: i64, idx: i64
         && ldb
             .stored_data_generation()
             .is_some_and(|g| g.0 >= crate::model::CHUNKS_GENERATION)
+        && let Some(st) = crate::chunkstore::chunk_store()
     {
-        if let Some(st) = crate::chunkstore::chunk_store() {
-            let r = st.spill(&v.vol, &data).await.map_err(|e| match e {
-                crate::chunkstore::StoreError::Transient(m) => BloomFsError::Busy(format!("chunk store: {m}")),
-                crate::chunkstore::StoreError::Permanent(m) => BloomFsError::Internal(format!("chunk store: {m}")),
-            })?;
-            objgc_guard(ldb, &crate::chunkstore::hex(&r.sha256)).await?;
-            return Ok(ldb.store_record(&Chunk::pointer(v.top(), ino, idx, r)).await?);
-        }
+        let r = st.spill(&v.vol, &data).await.map_err(|e| match e {
+            crate::chunkstore::StoreError::Transient(m) => BloomFsError::Busy(format!("chunk store: {m}")),
+            crate::chunkstore::StoreError::Permanent(m) => BloomFsError::Internal(format!("chunk store: {m}")),
+        })?;
+        objgc_guard(ldb, &crate::chunkstore::hex(&r.sha256)).await?;
+        return Ok(ldb.store_record(&Chunk::pointer(v.top(), ino, idx, r)).await?);
     }
     Ok(ldb.store_record(&Chunk::inline(v.top(), ino, idx, data)).await?)
 }
@@ -2274,7 +2271,7 @@ pub async fn commit_extents(
 ) -> R<usize> {
     if ldb
         .stored_data_generation()
-        .map_or(true, |g| g.0 < crate::model::CHUNKS_GENERATION)
+        .is_none_or(|g| g.0 < crate::model::CHUNKS_GENERATION)
     {
         return errno(95);
     }
@@ -2412,7 +2409,7 @@ pub async fn commit_block(
 ) -> R<(Vec<(u32, i64, i64)>, usize)> {
     if ldb
         .stored_data_generation()
-        .map_or(true, |g| g.0 < crate::model::CHUNKS_GENERATION)
+        .is_none_or(|g| g.0 < crate::model::CHUNKS_GENERATION)
     {
         return errno(95);
     }
@@ -3285,15 +3282,14 @@ pub async fn batch(
     if seq == last {
         // a resend of the consumed seq must carry the same operations. The hash lives in a sibling Session record of the same type (no schema change): last_seq = hash, fence = the
         // seq it belongs to. No sibling for this seq (a record written before this check existed, or a caller that passes 0): answered replayed without the check.
-        if ops_hash != 0 {
-            if let Some(h) = ldb
+        if ops_hash != 0
+            && let Some(h) = ldb
                 .load_record::<Session>(&Session::key(hash_key(session))?, RecordReadMode::Serializable)
                 .await?
-            {
-                if h.fence == seq && h.last_seq != ops_hash {
-                    return Err(BloomFsError::Stale("batch_seq reuse with different operations".into()));
-                }
-            }
+            && h.fence == seq
+            && h.last_seq != ops_hash
+        {
+            return Err(BloomFsError::Stale("batch_seq reuse with different operations".into()));
         }
         return Ok(BatchOutcome {
             replayed: true,
@@ -3322,10 +3318,10 @@ pub async fn batch(
         results
     };
     let delay = TEST_BATCH_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
-    if delay > 0 {
-        if let Some(sleep) = TEST_SLEEPER.get() {
-            sleep(delay).await;
-        }
+    if delay > 0
+        && let Some(sleep) = TEST_SLEEPER.get()
+    {
+        sleep(delay).await;
     }
     clock.check(ops.len())?; // the last check before the commit is sent
     ldb.store_record(&Session {
@@ -3418,11 +3414,11 @@ async fn merged_prefetch(ldb: &impl Store, v: &View, ops: &[BatchOp]) -> R<Pre> 
         if let BatchOp::Rename {
             new_parent, new_name, ..
         } = op
+            && check_name(new_name).is_ok()
+            && !created.contains(new_parent)
         {
-            if check_name(new_name).is_ok() && !created.contains(new_parent) {
-                parents.insert(*new_parent);
-                dirents.insert((*new_parent, new_name.clone()));
-            }
+            parents.insert(*new_parent);
+            dirents.insert((*new_parent, new_name.clone()));
         }
     }
     let (pr, dr, tr) = futures::future::join3(
@@ -3912,7 +3908,7 @@ pub async fn orphan_reap(ldb: &mut impl Store, vol: &str, o: &OrphanRef, cutoff_
     let frozen = ldb
         .load_record::<Layer>(&Layer::key(o.layer)?, RecordReadMode::Serializable)
         .await?
-        .map_or(true, |l| l.frozen);
+        .is_none_or(|l| l.frozen);
     if !frozen {
         let v = View {
             stack: vec![o.layer],
@@ -3989,7 +3985,7 @@ pub fn nominal_quota(limit: u64, reserve: u64) -> u64 {
 pub async fn ext_bytes(ldb: &impl Store) -> R<i64> {
     if ldb
         .stored_data_generation()
-        .map_or(true, |g| g.0 < crate::model::CHUNKS_GENERATION)
+        .is_none_or(|g| g.0 < crate::model::CHUNKS_GENERATION)
     {
         return Ok(0);
     }

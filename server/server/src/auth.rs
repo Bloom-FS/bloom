@@ -125,7 +125,7 @@ impl KeySet {
                 continue;
             }
             let (kid, key) = line
-                .split_once(|c: char| c == ' ' || c == ':' || c == '\t')
+                .split_once([' ', ':', '\t'])
                 .ok_or_else(|| format!("line {}: expected `kid base64key`", n + 1))?;
             let raw = B64
                 .decode(key.trim().trim_end_matches('='))

@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::ffi::CStr;
 use std::fmt;
 use std::io;
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Error, Result};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -536,10 +536,9 @@ impl Vfs {
             return Ok(inode);
         }
         if inode > VFS_MAX_INO {
-            return Err(Error::new(
-                ErrorKind::Other,
-                format!("Inode number {inode} too large, max supported {VFS_MAX_INO}"),
-            ));
+            return Err(Error::other(format!(
+                "Inode number {inode} too large, max supported {VFS_MAX_INO}"
+            )));
         }
         let ino: u64 = ((fs_idx as u64) << VFS_INDEX_SHIFT) | inode;
         trace!(
@@ -631,10 +630,7 @@ impl Vfs {
             }
         }
 
-        Err(Error::new(
-            ErrorKind::Other,
-            "vfs maximum mountpoints reached",
-        ))
+        Err(Error::other("vfs maximum mountpoints reached"))
     }
 
     fn get_fs_by_idx(&self, fs_idx: VfsIndex) -> Result<Arc<BackFileSystem>> {
@@ -1051,7 +1047,7 @@ mod tests {
     use super::*;
     use crate::api::Vfs;
     use std::ffi::CString;
-    use std::io::{Error, ErrorKind};
+    use std::io::Error;
 
     pub(crate) struct FakeFileSystemOne {}
     impl FileSystem for FakeFileSystemOne {
@@ -1453,38 +1449,38 @@ mod tests {
     #[test]
     fn test_vfs_init() {
         let vfs = Vfs::default();
-        assert_eq!(vfs.initialized(), false);
+        assert!(!vfs.initialized());
 
         let opts = vfs.opts.load();
         let out_opts = opts.out_opts;
 
         #[cfg(target_os = "linux")]
         {
-            assert_eq!(opts.no_open, true);
-            assert_eq!(opts.no_opendir, true);
-            assert_eq!(opts.no_writeback, false);
-            assert_eq!(opts.killpriv_v2, false);
+            assert!(opts.no_open);
+            assert!(opts.no_opendir);
+            assert!(!opts.no_writeback);
+            assert!(!opts.killpriv_v2);
         }
-        assert_eq!(opts.no_readdir, false);
-        assert_eq!(opts.seal_size, false);
-        assert_eq!(opts.in_opts.is_empty(), true);
+        assert!(!opts.no_readdir);
+        assert!(!opts.seal_size);
+        assert!(opts.in_opts.is_empty());
 
         vfs.init(FsOptions::ASYNC_READ).unwrap();
-        assert_eq!(vfs.initialized(), true);
+        assert!(vfs.initialized());
 
         let opts = vfs.opts.load();
         #[cfg(target_os = "linux")]
         {
-            assert_eq!(opts.no_open, false);
-            assert_eq!(opts.no_opendir, false);
-            assert_eq!(opts.no_writeback, false);
-            assert_eq!(opts.killpriv_v2, false);
+            assert!(!opts.no_open);
+            assert!(!opts.no_opendir);
+            assert!(!opts.no_writeback);
+            assert!(!opts.killpriv_v2);
         }
-        assert_eq!(opts.no_readdir, false);
-        assert_eq!(opts.seal_size, false);
+        assert!(!opts.no_readdir);
+        assert!(!opts.seal_size);
 
         vfs.destroy();
-        assert_eq!(vfs.initialized(), false);
+        assert!(!vfs.initialized());
 
         let vfs = Vfs::default();
         #[cfg(target_os = "linux")]
@@ -1496,10 +1492,10 @@ mod tests {
         let opts = vfs.opts.load();
         #[cfg(target_os = "linux")]
         {
-            assert_eq!(opts.no_open, true);
-            assert_eq!(opts.no_opendir, true);
-            assert_eq!(opts.no_writeback, false);
-            assert_eq!(opts.killpriv_v2, false);
+            assert!(opts.no_open);
+            assert!(opts.no_opendir);
+            assert!(!opts.no_writeback);
+            assert!(!opts.killpriv_v2);
         }
         assert_eq!(opts.out_opts, out_opts & in_opts);
     }
@@ -1668,10 +1664,7 @@ mod tests {
             "Vfs operation not supported".to_string()
         );
         assert_eq!(
-            format!(
-                "{}",
-                VfsError::Mount(Error::new(ErrorKind::Other, "mount".to_string()),)
-            ),
+            format!("{}", VfsError::Mount(Error::other("mount".to_string()),)),
             "Mount backend filesystem: mount".to_string()
         );
         assert_eq!(
@@ -1681,14 +1674,14 @@ mod tests {
         assert_eq!(
             format!(
                 "{}",
-                VfsError::FsIndex(Error::new(ErrorKind::Other, "fs index".to_string()),)
+                VfsError::FsIndex(Error::other("fs index".to_string()),)
             ),
             "Filesystem index error: fs index".to_string()
         );
         assert_eq!(
             format!(
                 "{}",
-                VfsError::PathWalk(Error::new(ErrorKind::Other, "path walk".to_string()),)
+                VfsError::PathWalk(Error::other("path walk".to_string()),)
             ),
             "Walking path error: path walk".to_string()
         );

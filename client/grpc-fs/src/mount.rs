@@ -298,7 +298,7 @@ fn print_refusals(who: &str, log: &Path, pid: Option<i32>) {
         f.read_to_end(&mut b).ok()?;
         Some((head, String::from_utf8_lossy(&b).into_owned()))
     });
-    let mine = |head: &str| pid.map_or(true, |p| head.starts_with(&log_prefix(p as u32)));
+    let mine = |head: &str| pid.is_none_or(|p| head.starts_with(&log_prefix(p as u32)));
     match text {
         Some((head, t)) if mine(&head) => {
             let v: Vec<&str> = t.lines().filter(|l| undelivered_line(l)).collect();
@@ -776,17 +776,17 @@ pub fn run(o: MountOpts) -> i32 {
     }
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = on_signal as usize;
+        sa.sa_sigaction = on_signal as *const () as usize;
         libc::sigemptyset(&mut sa.sa_mask);
         libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
         libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
         if crate::phasetrace::on() {
             let mut s1: libc::sigaction = std::mem::zeroed();
-            s1.sa_sigaction = on_usr1 as usize;
+            s1.sa_sigaction = on_usr1 as *const () as usize;
             libc::sigemptyset(&mut s1.sa_mask);
             libc::sigaction(libc::SIGUSR1, &s1, std::ptr::null_mut());
             let mut s2: libc::sigaction = std::mem::zeroed();
-            s2.sa_sigaction = on_usr2 as usize;
+            s2.sa_sigaction = on_usr2 as *const () as usize;
             libc::sigemptyset(&mut s2.sa_mask);
             libc::sigaction(libc::SIGUSR2, &s2, std::ptr::null_mut());
         }
