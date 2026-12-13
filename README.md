@@ -4,7 +4,7 @@
 
 ![Bloom in 30 seconds: mount, branch, change, merge](docs/demo.gif)
 
-- **A real file system**: any program reads and writes it through FUSE; with write-behind and caching, builds and archive extraction take a few times their local-disk time, not orders of magnitude more.
+- **A real file system**: any program reads and writes it through FUSE. A parallel build runs at about twice its local-disk time; extracting a large archive takes about 24 times as long, and metadata-heavy work is slower still ([benchmarks](docs/BENCHMARKS.md)).
 - **Branches are free**: a branch or a commit takes constant time, whatever the size of the tree. Merges are three-way, and can go line by line for text files.
 - **Built on what you already run**: metadata in PostgreSQL, file contents in S3 (or a local directory). Every operation is one transaction.
 
@@ -67,7 +67,7 @@ bloom-server --config /etc/bloom/bloom.toml
 
 Each server uses one PostgreSQL database; each volume is a schema in it. A volume is a stack of layers: a branch points at its top layer, which takes the writes; a commit freezes that layer (it never changes again) and starts a new one on top. A deletion is a whiteout: an entry in the top layer that hides the name in the layers below. Clients send file contents straight to the object store through presigned URLs, so the bytes never pass through the server or the database.
 
-[Architecture](docs/ARCHITECTURE.md) · [CLI](docs/CLI.md) · [Client and mount](docs/CLIENT.md) · [Data model](docs/DATA-MODEL.md) · [Protocol](docs/PROTOCOL.md) · [Limits and semantics](docs/LIMITS.md) · [Metrics](docs/METRICS.md) · [Testing](docs/TESTING.md) · [Releasing](docs/RELEASING.md) · [Changelog](CHANGELOG.md)
+[Architecture](docs/ARCHITECTURE.md) · [CLI](docs/CLI.md) · [Client and mount](docs/CLIENT.md) · [Data model](docs/DATA-MODEL.md) · [Protocol](docs/PROTOCOL.md) · [Limits and semantics](docs/LIMITS.md) · [Metrics](docs/METRICS.md) · [Benchmarks](docs/BENCHMARKS.md) · [Testing](docs/TESTING.md) · [Releasing](docs/RELEASING.md) · [Changelog](CHANGELOG.md)
 
 ## License
 
