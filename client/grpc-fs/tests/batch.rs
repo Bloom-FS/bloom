@@ -15656,3 +15656,52 @@ fn a_file_this_mount_rewrote_through_the_block_store_is_asked_of_the_server_not_
         "a file this mount never wrote still is"
     );
 }
+
+/// Renames one by one in a directory: each looks up the old name (found) and the new one (absent), then renames, and the rename
+/// (a direct RPC) drops the listings. A directory too big for one page is listed once, then left alone for 30 s.
+fn rename_one_by_one(h: &H, n: u64) {
+    for i in 0..n {
+        let (old, new) = (format!("f{i}"), format!("g{i}"));
+        assert_eq!(look(h, 700, &old).unwrap().inode, 7000 + i);
+        assert_eq!(look_err(h, 700, &new), Some(libc::ENOENT));
+        h.fs.rename(ctx(), 700, &cs(&old), 700, &cs(&new), 0).unwrap();
+    }
+}
+
+#[test]
+fn renames_one_by_one_in_a_directory_too_big_for_one_page_list_it_at_most_once() {
+    let h = list_h(quiet(), 1001);
+    rename_one_by_one(&h, 20);
+    assert!(
+        rpc_n(&h, "read_dir") <= 1,
+        "one ReadDir per rename before the too-big mark outlived the rename: {}",
+        rpc_n(&h, "read_dir")
+    );
+    assert_eq!(look(&h, 700, "g19").unwrap().inode, 7019);
+}
+
+#[test]
+fn renames_one_by_one_in_a_small_directory_stop_listing_it_once_a_listing_answered_nothing() {
+    let h = list_h(quiet(), 50);
+    rename_one_by_one(&h, 20);
+    assert!(
+        rpc_n(&h, "read_dir") <= 2,
+        "a listing each rename drops before it answers anything is not taken again: {}",
+        rpc_n(&h, "read_dir")
+    );
+    assert_eq!(look(&h, 700, "g19").unwrap().inode, 7019);
+}
+
+#[test]
+fn lookups_of_absent_names_never_list_the_directory() {
+    let h = list_h(quiet(), 10);
+    for i in 0..10 {
+        assert_eq!(look_err(&h, 700, &format!("absent{i}")), Some(libc::ENOENT));
+    }
+    assert_eq!(rpc_n(&h, "lookup:"), 10);
+    assert_eq!(
+        rpc_n(&h, "read_dir"),
+        0,
+        "a listing could not have answered any of them"
+    );
+}
