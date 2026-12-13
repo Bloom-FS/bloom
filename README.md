@@ -4,7 +4,7 @@
 
 ![Bloom in 30 seconds: mount, branch, change, merge](docs/demo.gif)
 
-- **A real file system**: any program reads and writes it through FUSE. A parallel build takes about twice its local-disk time. From cold caches, a large file reads 2 to 3 times slower and many small files about 10 times slower; extracting a large archive takes about 23 times as long, and metadata-heavy work is slower still ([benchmarks](docs/BENCHMARKS.md), on one host with no network latency).
+- **A real file system**: any program reads and writes it through FUSE. A parallel build takes about twice its local-disk time. From cold caches, a large file reads 2 to 3 times slower and many small files about 4 times slower; extracting a large archive takes about 26 times as long, and metadata-heavy work is slower still ([benchmarks](docs/BENCHMARKS.md), on one host with no network latency).
 - **Branches are free**: a branch or a commit takes constant time, whatever the size of the tree. Merges are three-way, and can go line by line for text files.
 - **Built on what you already run**: metadata in PostgreSQL, file contents in S3 (or a local directory). Every operation is one transaction.
 
