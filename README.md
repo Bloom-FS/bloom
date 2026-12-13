@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/bloom-logo-dark.svg">
+    <img alt="Bloom" src="docs/logo/bloom-logo.svg" width="360">
+  </picture>
+</p>
+
 # Bloom
 
 **Git-style branches, commits and merges for a whole file system.** Mount a volume like any directory, branch it in an instant, work on the copy, merge it back.
