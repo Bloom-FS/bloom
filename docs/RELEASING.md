@@ -27,6 +27,6 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org): `typ
 4. Builds the Linux x86_64 binaries (`bloom-server` and `bloom-mint` for glibc 2.35 or newer, a static `bloom`).
 5. Creates the GitHub release with those binaries and the version's section of the changelog as its notes.
 
-It needs the repository secret `CARGO_REGISTRY_TOKEN`: a crates.io API token allowed to publish the six crates.
+It needs the repository secret `CARGO_REGISTRY_TOKEN`: a crates.io API token allowed to publish the six crates. Its crate scopes must name both `bloom-fs` and `bloom-fs-*`: the pattern `bloom-fs-*` alone does not cover `bloom-fs`, and the run then stops after the five other crates.
 
 A version on crates.io can never be changed or deleted, only yanked (`cargo yank`): new projects stop picking it, existing lock files still download it. Fix a bad release with a new version.
