@@ -1,5 +1,6 @@
 # Release on a tag v<version>: check that the tag matches the crate versions, run the whole CI, publish the crates to
-# crates.io in dependency order, then attach Linux x86_64 binaries to a GitHub release.
+# crates.io in dependency order, then attach Linux x86_64 binaries to a GitHub release whose notes are the version's
+# section of the changelog (git-cliff, cliff.toml). Steps: docs/RELEASING.md.
 # Needs the repository secret CARGO_REGISTRY_TOKEN (a crates.io API token allowed to publish the six crates).
 name: Release
 
@@ -39,6 +40,8 @@ jobs:
               [ "$req" = "^$want" ] || { echo "::error::$name requires $dep $req, expected ^$want"; bad=1; }
             done < <(jq -r '.packages[] | select(.publish == null) | .name as $n | .dependencies[] | select(.path != null and .kind == null) | "\($n) \(.name) \(.req)"' <<<"$meta")
           done
+          # ... and CHANGELOG.md has its section (git cliff --tag v<version> -o CHANGELOG.md, docs/RELEASING.md)
+          grep -q "^## \[$want\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for $want: run git cliff --tag v$want -o CHANGELOG.md and commit it"; bad=1; }
           exit $bad
 
   ci:
@@ -123,6 +126,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # git-cliff reads the history and the tags
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff
+      - name: Release notes (this version's section of the changelog, cliff.toml)
+        run: git cliff --current --strip all -o RELEASE_NOTES.md && cat RELEASE_NOTES.md
       - uses: actions/download-artifact@v4
         with:
           name: binaries
@@ -134,6 +145,7 @@ jobs:
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --title "Bloom ${GITHUB_REF_NAME#v}" --generate-notes
+            gh release create "$GITHUB_REF_NAME" dist/* --title "Bloom ${GITHUB_REF_NAME#v}" --notes-file RELEASE_NOTES.md
           fi

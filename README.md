@@ -67,7 +67,7 @@ bloom-server --config /etc/bloom/bloom.toml
 
 Each server uses one PostgreSQL database; each volume is a schema in it. A volume is a stack of layers: a branch points at its top layer, which takes the writes; a commit freezes that layer (it never changes again) and starts a new one on top. A deletion is a whiteout: an entry in the top layer that hides the name in the layers below. Clients send file contents straight to the object store through presigned URLs, so the bytes never pass through the server or the database.
 
-[Architecture](docs/ARCHITECTURE.md) · [CLI](docs/CLI.md) · [Client and mount](docs/CLIENT.md) · [Data model](docs/DATA-MODEL.md) · [Protocol](docs/PROTOCOL.md) · [Limits and semantics](docs/LIMITS.md) · [Metrics](docs/METRICS.md) · [Testing](docs/TESTING.md)
+[Architecture](docs/ARCHITECTURE.md) · [CLI](docs/CLI.md) · [Client and mount](docs/CLIENT.md) · [Data model](docs/DATA-MODEL.md) · [Protocol](docs/PROTOCOL.md) · [Limits and semantics](docs/LIMITS.md) · [Metrics](docs/METRICS.md) · [Testing](docs/TESTING.md) · [Releasing](docs/RELEASING.md) · [Changelog](CHANGELOG.md)
 
 ## License
 
