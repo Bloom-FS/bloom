@@ -765,10 +765,59 @@ async fn lease_election_has_one_leader_until_the_lease_expires() {
     assert_eq!(winners, 1, "exactly one of eight concurrent candidates wins");
     cat_a
         .client()
+        .await
+        .unwrap()
         .execute("DELETE FROM bloom_meta.election WHERE name = $1", &[&name])
         .await
         .unwrap();
     println!("lease election: one holder, renewal, takeover after expiry, 1 winner of 8 concurrent candidates");
+}
+
+/// The catalog's session outlives its PostgreSQL backend. A restart or a failover of PostgreSQL closes the session (here its backend is terminated, as a
+/// restart would): the next catalog calls (listing, registering, quota, the election) open a new session instead of failing with "connection closed"
+/// until the server process restarts.
+#[tokio::test(flavor = "current_thread")]
+async fn the_catalog_opens_a_new_session_when_its_session_is_closed() {
+    use bloom_fs_store::Catalog;
+    let Some(dsn) = test_dsn() else { return };
+    let cat = Catalog::connect(&dsn).await.unwrap();
+    let killer = Catalog::connect(&dsn).await.unwrap();
+    async fn pid_of(cat: &Catalog) -> i32 {
+        let c = cat.client().await.unwrap();
+        c.query_one("SELECT pg_backend_pid()", &[]).await.unwrap().get(0)
+    }
+    let old = pid_of(&cat).await;
+    let k = killer.client().await.unwrap();
+    assert!(
+        k.query_one("SELECT pg_terminate_backend($1)", &[&old])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    for _ in 0..250 {
+        let n: i64 = k
+            .query_one("SELECT count(*) FROM pg_stat_activity WHERE pid = $1", &[&old])
+            .await
+            .unwrap()
+            .get(0);
+        if n == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let vol = format!("reopen-{}", std::process::id());
+    assert!(cat.volumes().await.is_ok(), "listing after the session closed");
+    assert_eq!(cat.ensure_volume(&vol, 3).await.unwrap(), 3, "registering");
+    cat.set_quota(&vol, Some(1 << 20)).await.unwrap();
+    assert_eq!(cat.quota(&vol).await.unwrap(), Some(1 << 20), "quota");
+    let lease = format!("test-reopen-{}", std::process::id());
+    assert!(cat.lead(&lease, "A", 600).await.unwrap(), "election");
+    cat.resign(&lease, "A").await.unwrap();
+    cat.delete_volume(&vol).await.unwrap();
+    assert!(!cat.exists(&vol).await.unwrap());
+    let new = pid_of(&cat).await;
+    assert_ne!(old, new, "a new session (another backend)");
+    println!("catalog session terminated: listing, registering, quota, election and delete work on a new session");
 }
 
 // ---------------- a freeze (commit) racing a writer of the head it freezes ----------------

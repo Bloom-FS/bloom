@@ -4753,6 +4753,8 @@ mod volume_tests {
         let schema = be
             .catalog()
             .client()
+            .await
+            .unwrap()
             .query_opt(
                 "SELECT 1 FROM pg_namespace WHERE nspname = $1",
                 &[&bloom_fs_store::schema_of(vol)],
