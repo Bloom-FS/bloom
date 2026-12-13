@@ -2917,18 +2917,28 @@ impl GrpcFs {
     }
 }
 
+/// The FUSE options this file system asks the kernel for. `coherent`: a `--coherent` mode is on (cached pages are dropped when a file changed).
+///
+/// Every directory page is read with READDIRPLUS (names *and* attributes), never with READDIRPLUS_AUTO. With AUTO the kernel asks for
+/// attributes only on the first page of a directory (about 25 entries) and on pages read after a lookup in it; a program that lists a
+/// whole directory before looking at its entries (`find`, `ls -l`, `du`) then needs one LOOKUP round trip per entry past the first
+/// page. AUTO spares a file system the cost of fetching attributes; here they cost nothing more: the listing the mount gets when the
+/// directory is opened (ReadDir) already carries every entry's attributes.
+fn fuse_init_options(coherent: bool) -> FsOptions {
+    let mut o = FsOptions::ASYNC_READ
+        | FsOptions::BIG_WRITES
+        | FsOptions::PARALLEL_DIROPS
+        | FsOptions::DO_READDIRPLUS
+        | FsOptions::MAX_PAGES;
+    if coherent {
+        o |= FsOptions::AUTO_INVAL_DATA;
+    }
+    o
+}
+
 impl FileSystem for GrpcFs {
     fn init(&self, _c: FsOptions) -> io::Result<FsOptions> {
-        let mut o = FsOptions::ASYNC_READ
-            | FsOptions::BIG_WRITES
-            | FsOptions::PARALLEL_DIROPS
-            | FsOptions::DO_READDIRPLUS
-            | FsOptions::READDIRPLUS_AUTO
-            | FsOptions::MAX_PAGES;
-        if self.core.coh.mode() > 0 {
-            o |= FsOptions::AUTO_INVAL_DATA;
-        }
-        Ok(o)
+        Ok(fuse_init_options(self.core.coh.mode() > 0))
     }
     fn supports_locks(&self) -> bool {
         self.core.locks.is_some()
@@ -4613,6 +4623,22 @@ impl FileSystem for GrpcFs {
             }
         }
         r
+    }
+}
+
+#[cfg(test)]
+mod init_options_tests {
+    use super::*;
+    /// Every directory page carries attributes: READDIRPLUS on, READDIRPLUS_AUTO off (with AUTO a walk paid one LOOKUP per entry past
+    /// the first page of each directory: 40,578 lookups for the 92,504 entries of a Linux tree, 33 s instead of 10 s).
+    #[test]
+    fn every_directory_page_carries_attributes() {
+        for coherent in [false, true] {
+            let o = fuse_init_options(coherent);
+            assert!(o.contains(FsOptions::DO_READDIRPLUS));
+            assert!(!o.contains(FsOptions::READDIRPLUS_AUTO));
+            assert_eq!(o.contains(FsOptions::AUTO_INVAL_DATA), coherent);
+        }
     }
 }
 
