@@ -29,7 +29,7 @@ fuse = ["dep:bloom-fs-fuse-backend"]
 [dependencies]
 bitflags = "2"
 # the modified fork of fuse-backend-rs (vendor/fuse-backend-rs, NOTICE); its library keeps the name `fuse_backend_rs`
-bloom-fs-fuse-backend = { path = "../vendor/fuse-backend-rs", version = "1.0.0", default-features = false, features = ["fusedev"], optional = true }
+bloom-fs-fuse-backend = { path = "../vendor/fuse-backend-rs", version = "1.1.0", default-features = false, features = ["fusedev"], optional = true }
 libc = "0.2"
 tonic = { version = "0.13", features = ["tls-ring", "tls-native-roots"] }
 prost = "0.13"
