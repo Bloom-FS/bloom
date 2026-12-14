@@ -8,7 +8,7 @@
 [package]
 edition = "2018"
 name = "bloom-fs-fuse-backend"
-version = "1.1.0"
+version = "1.1.1"
 authors = [
     "Liu Bo <bo.liu@linux.alibaba.com>",
     "Liu Jiang <gerry@linux.alibaba.com>",
