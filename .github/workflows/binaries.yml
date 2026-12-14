@@ -81,7 +81,7 @@ jobs:
           uname -m
           dist/bloom-fs-server-*/bloom-server token --help > /dev/null
           echo "bloom-server runs"
-          dist/bloom-fs-[0-9]*/bloom help > /dev/null
+          dist/bloom-fs-*/bloom help > /dev/null
           echo "bloom runs"
       - name: The musl binaries run on Alpine
         if: matrix.libc == 'musl'
@@ -90,7 +90,7 @@ jobs:
             echo "Alpine $(cat /etc/alpine-release) $(uname -m)"
             /dist/bloom-fs-server-*/bloom-server token --help > /dev/null
             echo "bloom-server runs"
-            /dist/bloom-fs-[0-9]*/bloom help > /dev/null
+            /dist/bloom-fs-*/bloom help > /dev/null
             echo "bloom runs"'
       - uses: actions/upload-artifact@v4
         with:
