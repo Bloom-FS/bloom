@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "bloom-fs-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "bloom-fs-store",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "bloom-fs-server"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "bloom-fs-store"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "apache-avro",
  "async-trait",
@@ -276,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "bloom-fs-store-derive"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
