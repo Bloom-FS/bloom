@@ -43,8 +43,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install protoc
-        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
+      - uses: ./.github/actions/setup-protoc
       - name: Rust toolchain (server/rust-toolchain.toml, for all three workspaces)
         run: |
           tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
@@ -108,8 +107,7 @@ jobs:
       BLOOMD_TEST_PG_URL: host=127.0.0.1 port=5432 user=postgres password=pw dbname=postgres
     steps:
       - uses: actions/checkout@v4
-      - name: Install protoc
-        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
+      - uses: ./.github/actions/setup-protoc
       - name: Rust toolchain (server/rust-toolchain.toml)
         run: |
           tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
@@ -140,8 +138,7 @@ jobs:
           --health-retries 30
     steps:
       - uses: actions/checkout@v4
-      - name: Install protoc
-        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
+      - uses: ./.github/actions/setup-protoc
       - name: Rust toolchain (server/rust-toolchain.toml)
         run: |
           tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
