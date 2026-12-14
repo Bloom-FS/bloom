@@ -2254,14 +2254,17 @@ fn setup_full(cfg: BatchCfg, opt: Opt, exit_hook: bool) -> H {
         .enable_all()
         .build()
         .unwrap();
+    // the server keeps this socket: closed and bound again, its port could go to another test's server in between (CI,
+    // ~330 tests in parallel: AddrInUse, and this test's mount talked to the other test's server)
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
-    drop(l);
+    l.set_nonblocking(true).unwrap();
     let svc = BloomFsServer::new(Fake(srv.clone()));
     rt.spawn(async move {
+        let l = tokio::net::TcpListener::from_std(l).unwrap();
         tonic::transport::Server::builder()
             .add_service(svc)
-            .serve(addr)
+            .serve_with_incoming(tonic::transport::server::TcpIncoming::from(l))
             .await
             .unwrap();
     });
