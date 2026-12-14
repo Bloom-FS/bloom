@@ -58,8 +58,7 @@ jobs:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install protoc
-        run: sudo apt-get update -q && sudo apt-get install -y -q protobuf-compiler
+      - uses: ./.github/actions/setup-protoc
       - name: Rust toolchain (server/rust-toolchain.toml)
         run: |
           tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
@@ -92,15 +91,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      # 22.04's own protoc (3.12) refuses the proto3 optional fields of bloom_fs.proto: the release of the protoc that CI
-      # gets on 24.04 (3.21.12), checked against its SHA-256
-      - name: Install protoc 3.21.12
-        run: |
-          v=21.12
-          curl -sSfL -o /tmp/protoc.zip "https://github.com/protocolbuffers/protobuf/releases/download/v$v/protoc-$v-linux-x86_64.zip"
-          echo "3a4c1e5f2516c639d3079b1586e703fc7bcfa2136d58bda24d1d54f949c315e8  /tmp/protoc.zip" | sha256sum -c -
-          sudo unzip -q -o /tmp/protoc.zip -d /usr/local bin/protoc "include/*"
-          protoc --version
+      # 22.04's own protoc (3.12) refuses the proto3 optional fields of bloom_fs.proto: the action installs 3.21.12
+      - uses: ./.github/actions/setup-protoc
       - name: Rust toolchain (server/rust-toolchain.toml)
         run: |
           tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
