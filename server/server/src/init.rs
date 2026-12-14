@@ -21,7 +21,7 @@ pub const USAGE: &str =
 const DEFAULT_DSN: &str = "host=127.0.0.1 port=5432 user=postgres dbname=postgres";
 /// The name every client verifies the server certificate against (client: `domain_name(\"bloom-server\")`).
 const TLS_NAME: &str = "bloom-server";
-const KID: &str = "k1";
+pub(crate) const KID: &str = "k1";
 const CA_YEARS: i32 = 10;
 const CERT_YEARS: i32 = 5;
 
@@ -88,8 +88,8 @@ pub fn parse(args: &[String]) -> Result<Option<Opts>, String> {
     Ok(Some(o))
 }
 
-/// `30d` -> seconds (units s|m|h|d, like bloom-mint), > 0.
-fn ttl_s(s: &str) -> Result<i64, String> {
+/// `30d` -> seconds (units s|m|h|d, as for `bloom-server token mint`), > 0.
+pub(crate) fn ttl_s(s: &str) -> Result<i64, String> {
     let bad = || format!("bad --ttl {s:?}: a positive number and a unit s|m|h|d (30d, 12h)");
     let unit = s.chars().last().ok_or_else(bad)?;
     let n: i64 = s[..s.len() - unit.len_utf8()].parse().map_err(|_| bad())?;
@@ -103,14 +103,14 @@ fn ttl_s(s: &str) -> Result<i64, String> {
     n.checked_mul(mul).filter(|v| *v > 0).ok_or_else(bad)
 }
 
-fn now_s() -> i64 {
+pub(crate) fn now_s() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// (year, month, day) of a time in seconds since the epoch (UTC; civil-from-days).
-fn civil(s: i64) -> (i32, u8, u8) {
+pub(crate) fn civil(s: i64) -> (i32, u8, u8) {
     let z = s.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -121,7 +121,7 @@ fn civil(s: i64) -> (i32, u8, u8) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     ((yoe + era * 400 + i64::from(m <= 2)) as i32, m as u8, d as u8)
 }
-fn ymd((y, m, d): (i32, u8, u8)) -> String {
+pub(crate) fn ymd((y, m, d): (i32, u8, u8)) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
@@ -307,7 +307,7 @@ fn make_pki(names: &[String], host: Option<&str>, now: i64) -> Result<Pki, Strin
 }
 
 /// Writes `data` to `path` with `mode`; an existing file is replaced only with `force` (removed first, so the mode applies to the new file).
-fn write_file(path: &Path, data: &[u8], mode: u32, force: bool) -> Result<(), String> {
+pub(crate) fn write_file(path: &Path, data: &[u8], mode: u32, force: bool) -> Result<(), String> {
     if force && path.symlink_metadata().is_ok() {
         std::fs::remove_file(path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
     }
@@ -427,12 +427,6 @@ pub fn run(o: &Opts) -> Result<String, String> {
         .and_then(|p| p.to_str())
         .unwrap_or("bloom-server")
         .to_string();
-    let mint_bin = exe
-        .as_ref()
-        .map(|p| p.with_file_name("bloom-mint"))
-        .filter(|p| p.exists())
-        .and_then(|p| p.to_str().map(str::to_string))
-        .unwrap_or_else(|| "bloom-mint".into());
     let url = format!(
         "https://{}:{}",
         url_host(&listen, &o.sans, host.as_deref()),
@@ -462,7 +456,7 @@ Next steps:
       bloom volumes
 
  3. Mint a token per user or machine (rw, 24h by default; --ttl 30d, --mode ro, --volume a,b, --admin):
-      {mint_bin} mint --key {dir_s}/signing.pk8 --kid {KID} --sub NAME --volume VOL > NAME.token
+      {server_bin} token mint --key {dir_s}/signing.pk8 --kid {KID} --sub NAME --volume VOL > NAME.token
 "#,
         ca_until = pki.ca_until,
         cert_until = pki.cert_until,
@@ -650,7 +644,7 @@ mod tests {
             ),
             ("admin", vec!["*".to_string()], "rw", true, "k1", 2 * 86_400)
         );
-        // the signing key mints tokens the keys accept (what bloom-mint does with it)
+        // the signing key mints tokens the keys accept (what `bloom-server token mint` does with it)
         let sk = std::fs::read(d.join("signing.pk8")).unwrap();
         assert!(
             auth::verify(

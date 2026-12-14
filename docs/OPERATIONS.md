@@ -3,7 +3,7 @@
 ## Build
 ```sh
 # server, tests, operator bins (Rust 1.100.1, pinned by the rust-toolchain.toml of each workspace)
-cd server && cargo build --release --locked            # -> server/target/release/bloom-server, bloom-mint (token minter)
+cd server && cargo build --release --locked            # -> server/target/release/bloom-server (also the token minter: bloom-server token)
 # gRPC oracles (the acceptance suite)
 cd tests/oracles && cargo build --release --locked
 # client (FUSE mount + CLI)
@@ -40,16 +40,28 @@ path_style = true            # false = virtual-host style
 signature_version = 4        # 2 or 4
 # public_endpoint = "..."    # when clients reach the store at another address than the server
 ```
-**Users.** Mint one token per user or machine with the signing key, and give them `ca.pem`:
+**Docker.** The `Dockerfile` at the root builds an image with `bloom-server` (`docker build -t bloom-server .`); mount the directory written by `init` and run it with `--config`. `compose.yaml` is a local demo (PostgreSQL, an S3 store, the server; plaintext and a shared demo token, ports on 127.0.0.1 only), not a production setup.
+
+### Access tokens
+Mint one token per user or machine with the signing key, on the host that keeps it, and give them the token file and `ca.pem`. `bloom-server token` works offline: the server need not run, and the key never leaves the host (`bloom-server token --help`).
 ```sh
-bloom-mint mint --key /etc/bloom/signing.pk8 --kid k1 --sub alice --volume team-a,team-b --ttl 30d > alice.token
+bloom-server token mint --key /etc/bloom/signing.pk8 --kid k1 --sub alice --volume team-a,team-b --ttl 30d > alice.token
 # on alice's machine
 export BLOOM_URL=https://files.example.com:8443 BLOOM_CA=/path/to/ca.pem BLOOM_TOKEN_FILE=/path/to/alice.token
 bloom team-a mount ~/team-a
 ```
-`--mode ro` makes a read-only token, `--admin` adds the administration right (quota, delete-volume) for the listed volumes. Rotate keys by listing several key ids in `keys`.
+- `--sub` names the holder (1 to 48 of `A-Z a-z 0-9 . _ -`). `--volume` lists the volumes the token may use, and create; `'*'` means every volume.
+- `--mode ro` makes a read-only token. `--admin` adds the administration right (quota set, delete-volume) for the listed volumes, on an `rw` token only.
+- `--ttl` is the lifetime: 24h by default, units `s|m|h|d`.
+- `bloom-server token show TOKEN|FILE --pubkeys /etc/bloom/keys` prints what a token allows and until when, and whether the server accepts it, or why not.
 
-**Docker.** The `Dockerfile` at the root builds an image with `bloom-server` and `bloom-mint` (`docker build -t bloom-server .`); mount the directory written by `init` and run it with `--config`. `compose.yaml` is a local demo (PostgreSQL, an S3 store, the server; plaintext and a shared demo token, ports on 127.0.0.1 only), not a production setup.
+A token cannot be revoked on its own: keep lifetimes short. Replacing the signing key revokes every token it signed, `admin.token` included (mint a new one with `--volume '*' --admin`). The server re-reads `keys` on SIGHUP, and a file it cannot read leaves the previous keys in place:
+```sh
+bloom-server token keygen --kid k2 --out /etc/bloom/signing-k2.pk8 --pub /etc/bloom/k2.line
+cat /etc/bloom/k2.line >> /etc/bloom/keys && kill -HUP "$(pidof bloom-server)"   # k1 and k2 tokens are accepted
+# mint the new tokens with --key /etc/bloom/signing-k2.pk8 --kid k2, then delete the k1 line from keys
+kill -HUP "$(pidof bloom-server)"                                                 # k1 tokens are refused
+```
 
 ## Run locally: no root
 ```sh
@@ -71,7 +83,7 @@ Smoke test (about a minute): `scripts/smoke.sh` runs the server, `bloom-fs-seman
 | `BLOOMD_METRICS_LABELS` / `BLOOMD_METRICS_LABEL_SALT` | `hash` / built-in key | `hash`: metrics show a volume as `v-<12 hex>`, a keyed hash of its id, stable across restarts and servers that share the salt; `volume`: real ids. Set a secret salt, the same on every replica (see [METRICS.md](METRICS.md)) |
 | `BLOOMD_PLAINTEXT=1` / `TLS_CERT`, `TLS_KEY` | TLS on, `/etc/bloom-fs/tls.{crt,key}` | plaintext on a loopback address (dev), or PEM files; `BLOOMD_PLAINTEXT=any` also allows a non-loopback address (a container whose port is published on loopback, or behind a TLS-terminating proxy) |
 | `TOKEN_FILE`, `BLOOMD_STATIC_TOKEN` | `/etc/bloom-fs/token`, `on` | static bearer token; `off` = only signed tokens |
-| `BLOOMD_TOKEN_PUBKEYS_FILE` | unset | signed tokens (`bloom2.`): Ed25519 public keys (kid -> key), see `bloom-mint` (`--admin` adds the administration right) |
+| `BLOOMD_TOKEN_PUBKEYS_FILE` | unset | signed tokens (`bloom2.`): Ed25519 public keys (kid -> key), see [Access tokens](#access-tokens) (`--admin` adds the administration right) |
 | `BLOOMD_PG_DSN` | `host=127.0.0.1 port=5432 user=postgres dbname=postgres` | the database of this server process (one database per server) |
 | `BLOOMD_PG_MAX_CONNS` / `BLOOMD_PG_CONNS_PER_VOLUME` / `BLOOMD_PG_IDLE_S` | 60 / 16 / 20 | PostgreSQL connections of the whole process, the catalog's session included (at least 3). Every volume shares one connection pool, and one of its connections is held back for inode-number reservations that start while a transaction is open; transactions of ONE volume in flight at once; seconds before an idle connection is closed |
 | `BLOOMD_PG_STMT_CACHE` | 256 | prepared statements kept per connection, the least recently used one closed first (a volume uses about 75 to 160; PostgreSQL holds some 25 to 50 KB per prepared statement) |
@@ -106,7 +118,7 @@ Smoke test (about a minute): `scripts/smoke.sh` runs the server, `bloom-fs-seman
   - `bloom URL CA TOKEN volumes [--json]`: the volumes the token covers, with stored record bytes, record count, quota and model generation.
   - `bloom URL CA TOKEN <volume> quota [--json]`: limit, usage (records + object-store bytes) and the nominal limit; `quota set 10G` / `quota set none` changes it.
   - `bloom URL CA TOKEN <volume> delete-volume --yes`: deletes the volume's schema and catalog row in one transaction, then every object of the volume in the chunk store; the server forgets the volume. A run that could not delete every object exits 1: run it again to finish. The server's default volume (`BLOOM_FS_VOLUME`) is refused. A later request by a token that may create the volume starts a new, empty one.
-- Rights: listing and reading the quota need a token covering the volume; `quota set` and `delete-volume` need an **admin** token: the static token, or a signed `rw` token minted with `bloom-mint mint ... --admin` (only for the volumes it lists; `--volume '*'` for all). Other servers on the same database keep their cached view of a deleted volume until restarted.
+- Rights: listing and reading the quota need a token covering the volume; `quota set` and `delete-volume` need an **admin** token: the static token, or a signed `rw` token minted with `bloom-server token mint ... --admin` (only for the volumes it lists; `--volume '*'` for all). Other servers on the same database keep their cached view of a deleted volume until restarted.
 - Operator inventory by SQL: `select name, cnt, bytes from "v_<id>".stats` (folded totals; add `stats_delta` for pending), `select count(*) from "v_<id>".inode`, `select * from "v_<id>".orphan`.
 
 ## Backup, restore, upgrade

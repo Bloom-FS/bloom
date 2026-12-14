@@ -2806,7 +2806,7 @@ async fn killmerge(base: &B, vol: &str, mode: &str, files: usize) -> T {
 }
 
 /// Tenant isolation: signed tokens (run with ONLY=iso). Needs a server started with BLOOMD_TOKEN_PUBKEYS_FILE=$ISO_PUBFILE holding only the public line of key k1
-/// (make keys k1 and k2 with `bloom-mint keygen`). env: ISO_KEY1/ISO_KEY2 (pkcs8 private key files), ISO_PUBFILE (the server's public key file: the test rewrites it),
+/// (make keys k1 and k2 with `bloom-server token keygen`). env: ISO_KEY1/ISO_KEY2 (pkcs8 private key files), ISO_PUBFILE (the server's public key file: the test rewrites it),
 /// ISO_PUB2 (file with the public line of key 2), ISO_PID (server pid, for the SIGHUP reloads), ISO_STATIC (static token), ISO_MODE (on|off: the server's
 /// BLOOMD_STATIC_TOKEN), METRICS (host:port of the metrics listener).
 async fn t_iso(base: &B, prefix: &str) -> T {

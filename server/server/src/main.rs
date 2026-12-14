@@ -21,6 +21,7 @@ mod authlayer;
 mod backend;
 mod config;
 mod init;
+mod token;
 use crate::poison::{MutexExt, RwLockExt};
 use std::sync::Arc;
 use tonic::metadata::MetadataValue;
@@ -3819,6 +3820,9 @@ usage:
   bloom-server init [DIR] [--san NAME]... [--dsn DSN] [--listen ADDR] [--ttl 30d] [--force]
                                   write a ready-to-run setup into DIR (default ./bloom-server): CA, server certificate,
                                   token signing key, admin token and bloom.toml; prints the next steps (init --help)
+  bloom-server token mint --key KEY.pk8 --kid KID --sub NAME --volume A,B [--mode rw|ro] [--ttl 24h] [--admin]
+                                  print an access token signed with the key init wrote (signing.pk8, kid k1);
+                                  also token keygen (a new key pair) and token show (what a token allows): token --help
   bloom-server --help
 
 Every setting is an environment variable (LISTEN, BLOOMD_PG_DSN, TLS_CERT, BLOOMD_CHUNK_STORE, ...), documented in
@@ -3830,12 +3834,14 @@ for any other variable; unknown keys are refused, relative paths are relative to
 enum Cmd {
     Help,
     Init(Vec<String>),
+    Token(Vec<String>),
     Serve { config: Option<std::path::PathBuf> },
 }
 
 fn parse_cmd(args: &[String]) -> Result<Cmd, String> {
     match args.first().map(String::as_str) {
         Some("init") => return Ok(Cmd::Init(args[1..].to_vec())),
+        Some("token") => return Ok(Cmd::Token(args[1..].to_vec())),
         Some("help") => return Ok(Cmd::Help),
         _ => {}
     }
@@ -3892,6 +3898,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(e) => {
                 eprintln!("bloom-server init: {e}\n{}", init::USAGE);
                 std::process::exit(2);
+            }
+        },
+        Ok(Cmd::Token(a)) => match token::run(&a) {
+            Ok(text) => {
+                print!("{text}");
+                return Ok(());
+            }
+            Err(token::Error::Usage(e)) => {
+                eprintln!("bloom-server token: {e}\n\n{}", token::USAGE);
+                std::process::exit(2);
+            }
+            Err(token::Error::Failed(e)) => {
+                eprintln!("bloom-server token: {e}");
+                std::process::exit(1);
             }
         },
         Ok(Cmd::Serve { config }) => config.or_else(|| {
@@ -4462,9 +4482,18 @@ mod cmd_tests {
             cmd("init /srv/b --force"),
             Ok(Cmd::Init(vec!["/srv/b".into(), "--force".into()]))
         );
+        assert_eq!(
+            cmd("token mint --sub alice"),
+            Ok(Cmd::Token(vec!["mint".into(), "--sub".into(), "alice".into()]))
+        );
         assert!(cmd("--config").is_err() && cmd("--config=").is_err());
         assert!(cmd("--confg b.toml").unwrap_err().contains("--confg"));
-        assert!(USAGE.contains("docs/OPERATIONS.md") && USAGE.contains("init") && USAGE.contains("--config"));
+        assert!(
+            USAGE.contains("docs/OPERATIONS.md")
+                && USAGE.contains("init")
+                && USAGE.contains("token mint")
+                && USAGE.contains("--config")
+        );
     }
 }
 

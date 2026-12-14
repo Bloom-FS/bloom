@@ -7,7 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 readme.workspace = true
-description = "The Bloom server (bloom-server, bloom-mint): a branchable network file system over gRPC, metadata in PostgreSQL, file contents in S3 or a local directory."
+description = "The Bloom server (bloom-server, which also mints access tokens): a branchable network file system over gRPC, metadata in PostgreSQL, file contents in S3 or a local directory."
 keywords = ["filesystem", "grpc", "postgresql", "s3", "branching"]
 categories = ["filesystem", "network-programming", "command-line-utilities"]
 autobins = false
@@ -18,10 +18,6 @@ workspace = true
 [[bin]]
 name = "bloom-server"
 path = "src/main.rs"
-
-[[bin]]
-name = "bloom-mint"
-path = "src/bin/bloom-mint.rs"
 
 [dependencies]
 bloom-fs-store = { workspace = true }
