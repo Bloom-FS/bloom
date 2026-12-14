@@ -2220,6 +2220,14 @@ fn setup(cfg: BatchCfg) -> H {
 fn setup_with(cfg: BatchCfg, opt: Opt) -> H {
     setup_full(cfg, opt, false)
 }
+/// `bloom_fs::flush_all_devices()` drains every mount of this process that registered for the exit flush (`exit_hook`:
+/// `setup_full(.., true)`), and a mount stays registered for the life of the process. Each test that registers one or
+/// calls it holds this lock for its whole run: side by side, one test's flush drained another test's stream that is
+/// undeliverable on purpose, so the first test failed and the other test's own flush found nothing left to fail (CI).
+static EXIT_FLUSH: Mutex<()> = Mutex::new(());
+fn exit_flush_lock() -> std::sync::MutexGuard<'static, ()> {
+    EXIT_FLUSH.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 fn setup_full(cfg: BatchCfg, opt: Opt, exit_hook: bool) -> H {
     let srv = Arc::new(Mutex::new(Fs {
         next_ino: 1000,
@@ -4832,6 +4840,7 @@ fn write_behind_timer_flushes_within_about_300ms_and_rename_flushes_first() {
 
 #[test]
 fn two_devices_in_one_process_have_independent_options_and_both_are_flushed_at_exit() {
+    let _exit_flush = exit_flush_lock();
     let work = setup_full(
         quiet(),
         Opt {
@@ -6490,6 +6499,7 @@ fn with_keep_resending_off_the_old_bounded_behaviour_remains() {
 
 #[test]
 fn exit_with_the_server_down_gives_up_loudly_and_reports_failure() {
+    let _exit_flush = exit_flush_lock();
     let h = setup_full(
         fast(),
         Opt {
@@ -8944,6 +8954,7 @@ fn expect_after(op: &str, base: &[u8]) -> Vec<u8> {
 }
 #[test]
 fn stream_every_barrier_drains_and_matches_the_byte_model() {
+    let _exit_flush = exit_flush_lock();
     for op in [
         "read",
         "truncate",
@@ -9227,6 +9238,7 @@ fn stream_falls_back_to_plain_writes_on_a_server_without_writeblocks() {
 }
 #[test]
 fn stream_exit_drain_delivers_and_gives_up_loudly() {
+    let _exit_flush = exit_flush_lock();
     let h = setup_full(
         quiet(),
         Opt {
