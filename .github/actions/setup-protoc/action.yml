@@ -1,7 +1,7 @@
 # protoc for the jobs that build the gRPC code (proto/bloom_fs.proto), without apt-get: a package repository of the
 # runner image that fails (packages.microsoft.com answered 403 during the v1.1.0 release) cannot fail the job.
 name: Install protoc
-description: protoc 3.21.12, the version Ubuntu 24.04 packages, from the protobuf release, checked against its SHA-256
+description: protoc 3.21.12, the version Ubuntu 24.04 packages, from the protobuf release for the runner's architecture (x86_64 or aarch64), checked against its SHA-256
 runs:
   using: composite
   steps:
@@ -9,7 +9,12 @@ runs:
       shell: bash
       run: |
         v=21.12
-        curl -sSfL --retry 3 -o "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$v/protoc-$v-linux-x86_64.zip"
-        echo "3a4c1e5f2516c639d3079b1586e703fc7bcfa2136d58bda24d1d54f949c315e8  $RUNNER_TEMP/protoc.zip" | sha256sum -c -
+        case "$(uname -m)" in
+          x86_64) a=x86_64; sum=3a4c1e5f2516c639d3079b1586e703fc7bcfa2136d58bda24d1d54f949c315e8 ;;
+          aarch64) a=aarch_64; sum=2dd17f75d66a682640b136e31848da9fb2eefe68d55303baf8b32617374f6711 ;;
+          *) echo "::error::no protoc release pinned for $(uname -m)"; exit 1 ;;
+        esac
+        curl -sSfL --retry 3 -o "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$v/protoc-$v-linux-$a.zip"
+        echo "$sum  $RUNNER_TEMP/protoc.zip" | sha256sum -c -
         sudo unzip -q -o "$RUNNER_TEMP/protoc.zip" -d /usr/local bin/protoc "include/*"
         protoc --version

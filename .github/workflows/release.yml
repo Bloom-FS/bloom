@@ -1,5 +1,5 @@
 # Release on a tag v<version>: check that the tag matches the crate versions, run the whole CI, publish the crates to
-# crates.io in dependency order, then attach Linux x86_64 binaries (glibc and musl) to a GitHub release whose notes are the version's
+# crates.io in dependency order, then attach Linux binaries (x86_64 and aarch64, glibc and musl: binaries.yml) to a GitHub release whose notes are the version's
 # section of the changelog (git-cliff, cliff.toml). Steps: docs/RELEASING.md.
 # Needs the repository secret CARGO_REGISTRY_TOKEN (a crates.io API token allowed to publish the six crates: its crate
 # scopes name both bloom-fs and bloom-fs-*).
@@ -85,63 +85,12 @@ jobs:
           publish client bloom-fs
 
   binaries:
-    name: Linux x86_64 binaries (${{ matrix.libc }})
+    name: Binaries
     needs: ci
-    strategy:
-      matrix:
-        include:
-          # the oldest supported hosted image: the dynamically linked server then runs on glibc >= 2.35
-          - libc: gnu
-            os: ubuntu-22.04
-            suffix: x86_64-linux
-          # musl systems (Alpine): both binaries fully static
-          - libc: musl
-            os: ubuntu-24.04
-            suffix: x86_64-linux-musl
-    runs-on: ${{ matrix.os }}
-    env:
-      TARGET: x86_64-unknown-linux-${{ matrix.libc }}
-      # the C code of the ring crate, for the musl target: clang (on the hosted images) instead of musl-gcc (not on them)
-      CC_x86_64_unknown_linux_musl: clang
-    steps:
-      - uses: actions/checkout@v4
-      # 22.04's own protoc (3.12) refuses the proto3 optional fields of bloom_fs.proto: the action installs 3.21.12
-      - uses: ./.github/actions/setup-protoc
-      - name: Rust toolchain (server/rust-toolchain.toml)
-        run: |
-          tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
-          rustup toolchain install "$tc" --profile minimal --target "$TARGET"
-          echo "RUSTUP_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
-      - name: Build bloom-server
-        working-directory: server
-        run: |
-          # glibc: linked dynamically, as before; musl: static
-          if [ "${{ matrix.libc }}" = musl ]; then export RUSTFLAGS='-C target-feature=+crt-static'; fi
-          cargo build --release --locked --target "$TARGET" --bin bloom-server
-      - name: Build bloom (static, runs on any x86_64 Linux)
-        run: scripts/build-static-client.sh ${{ matrix.libc }}
-      - name: Package
-        run: |
-          v=${GITHUB_REF_NAME#v}; mkdir -p dist
-          c=bloom-fs-$v-${{ matrix.suffix }}; s=bloom-fs-server-$v-${{ matrix.suffix }}
-          mkdir -p "dist/$c" "dist/$s"
-          cp "client/target/$TARGET/release/bloom" "dist/$c/"
-          cp "server/target/$TARGET/release/bloom-server" "dist/$s/"
-          for d in "dist/$c" "dist/$s"; do cp LICENSE-MIT LICENSE-APACHE NOTICE README.md "$d/"; done
-          (cd dist && tar czf "$c.tar.gz" "$c" && tar czf "$s.tar.gz" "$s")
-      - name: The musl binaries run on Alpine
-        if: matrix.libc == 'musl'
-        run: |
-          docker run --rm -v "$PWD/dist:/dist:ro" alpine:3.21 sh -euc '
-            echo "Alpine $(cat /etc/alpine-release)"
-            /dist/bloom-fs-server-*/bloom-server token --help > /dev/null
-            echo "bloom-server runs"
-            /dist/bloom-fs-[0-9]*/bloom help > /dev/null
-            echo "bloom runs"'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: binaries-${{ matrix.libc }}
-          path: dist/*.tar.gz
+    # x86_64 and aarch64, glibc and musl, each built and started on a runner of its architecture
+    uses: ./.github/workflows/binaries.yml
+    with:
+      version: ${{ github.ref_name }}
 
   github-release:
     name: GitHub release

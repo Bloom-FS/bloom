@@ -1,0 +1,95 @@
+# Linux binaries of bloom and bloom-server: x86_64 and aarch64, glibc and musl, each built natively on a hosted runner
+# of its architecture, then started (glibc: on the runner, musl: in an Alpine container). release.yml calls it with the
+# tag's version and attaches the archives to the release; "Run workflow" (workflow_dispatch) builds them without a
+# release, to try a change: the archives are then only artifacts of that run.
+name: Binaries
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: the version in the archive names (v1.2.0 or 1.2.0)
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: the version in the archive names
+        type: string
+        default: dev
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: Linux ${{ matrix.arch }} (${{ matrix.libc }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # glibc: the oldest supported hosted images, so the dynamically linked server runs on glibc >= 2.35
+          - { arch: x86_64, libc: gnu, os: ubuntu-22.04, suffix: x86_64-linux }
+          - { arch: aarch64, libc: gnu, os: ubuntu-22.04-arm, suffix: aarch64-linux }
+          # musl systems (Alpine): both binaries fully static
+          - { arch: x86_64, libc: musl, os: ubuntu-24.04, suffix: x86_64-linux-musl }
+          - { arch: aarch64, libc: musl, os: ubuntu-24.04-arm, suffix: aarch64-linux-musl }
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-${{ matrix.libc }}
+      # the C code of the ring crate, for the musl targets: clang (on the hosted images) instead of musl-gcc (not on them)
+      CC_x86_64_unknown_linux_musl: clang
+      CC_aarch64_unknown_linux_musl: clang
+    steps:
+      - uses: actions/checkout@v4
+      # 22.04's own protoc (3.12) refuses the proto3 optional fields of bloom_fs.proto: the action installs 3.21.12
+      - uses: ./.github/actions/setup-protoc
+      - name: Rust toolchain (server/rust-toolchain.toml)
+        run: |
+          tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
+          rustup toolchain install "$tc" --profile minimal --target "$TARGET"
+          echo "RUSTUP_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
+      - name: Build bloom-server
+        working-directory: server
+        run: |
+          # glibc: linked dynamically; musl: static
+          if [ "${{ matrix.libc }}" = musl ]; then export RUSTFLAGS='-C target-feature=+crt-static'; fi
+          cargo build --release --locked --target "$TARGET" --bin bloom-server
+      - name: Build bloom (static, runs on any Linux of this architecture)
+        run: BLOOM_ARCH=${{ matrix.arch }} scripts/build-static-client.sh ${{ matrix.libc }}
+      - name: Package
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          v=${VERSION#v}; mkdir -p dist
+          c=bloom-fs-$v-${{ matrix.suffix }}; s=bloom-fs-server-$v-${{ matrix.suffix }}
+          mkdir -p "dist/$c" "dist/$s"
+          cp "client/target/$TARGET/release/bloom" "dist/$c/"
+          cp "server/target/$TARGET/release/bloom-server" "dist/$s/"
+          for d in "dist/$c" "dist/$s"; do cp LICENSE-MIT LICENSE-APACHE NOTICE README.md "$d/"; done
+          (cd dist && tar czf "$c.tar.gz" "$c" && tar czf "$s.tar.gz" "$s")
+      - name: The glibc binaries run on this runner
+        if: matrix.libc == 'gnu'
+        run: |
+          uname -m
+          dist/bloom-fs-server-*/bloom-server token --help > /dev/null
+          echo "bloom-server runs"
+          dist/bloom-fs-[0-9]*/bloom help > /dev/null
+          echo "bloom runs"
+      - name: The musl binaries run on Alpine
+        if: matrix.libc == 'musl'
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" alpine:3.21 sh -euc '
+            echo "Alpine $(cat /etc/alpine-release) $(uname -m)"
+            /dist/bloom-fs-server-*/bloom-server token --help > /dev/null
+            echo "bloom-server runs"
+            /dist/bloom-fs-[0-9]*/bloom help > /dev/null
+            echo "bloom runs"'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.arch }}-${{ matrix.libc }}
+          path: dist/*.tar.gz

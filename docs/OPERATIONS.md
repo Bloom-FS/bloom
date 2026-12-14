@@ -134,14 +134,14 @@ Smoke test (about a minute): `scripts/smoke.sh` runs the server, `bloom-fs-seman
 cd client
 RUSTFLAGS='-C target-feature=+crt-static' cargo build --release --locked --target x86_64-unknown-linux-gnu -p bloom-fs --bin bloom
 ```
-`scripts/build-static-client.sh gnu` does the same (glibc, static-pie).
+`scripts/build-static-client.sh gnu` does the same (glibc, static-pie), for the machine's architecture (x86_64 or aarch64; `BLOOM_ARCH=aarch64` names another, which then needs a C cross compiler for `ring`).
 
-**musl (Alpine).** `scripts/build-static-client.sh musl` builds `bloom` for musl systems, and the server builds the same way; both binaries are fully static. The C code of the `ring` crate needs a compiler for the musl target: `musl-gcc` (Debian and Ubuntu package `musl-tools`), or clang, as the release does:
+**musl (Alpine).** `scripts/build-static-client.sh musl` builds `bloom` for musl systems, and the server builds the same way; both binaries are fully static. The C code of the `ring` crate needs a compiler for the musl target: `musl-gcc` (Debian and Ubuntu package `musl-tools`), or clang, as the release does (on aarch64, `aarch64` in place of `x86_64`):
 ```sh
 CC_x86_64_unknown_linux_musl=clang scripts/build-static-client.sh musl
 cd server && CC_x86_64_unknown_linux_musl=clang cargo build --release --locked --target x86_64-unknown-linux-musl --bin bloom-server
 ```
-Each release has them as the `-x86_64-linux-musl` archives. On Alpine, `bloom mount` needs `fuse3` (`apk add fuse3`). Measured against the static glibc client on Alpine (same server, same workload), the musl client wrote, extracted and read small files as fast, and read a large file about 15% slower.
+Each release has them as the `-x86_64-linux-musl` and `-aarch64-linux-musl` archives. On Alpine, `bloom mount` needs `fuse3` (`apk add fuse3`). Measured against the static glibc client on Alpine (same server, same workload), the musl client wrote, extracted and read small files as fast, and read a large file about 15% slower.
 
 ## Metrics and logs
 Prometheus metrics are served on `METRICS_LISTEN` (`curl http://127.0.0.1:39711/metrics` with `bloom-pg.sh`; unauthenticated, keep the port private). [METRICS.md](METRICS.md) lists every metric and what to graph and alert on. Logs on stderr (`$BLOOMD_PG_HOME/run/server.log`). PostgreSQL log in `$BLOOMD_PG_HOME/run/postgres.log`; `deadlock detected` lines there are a regression signal (see docs/TESTING.md).
