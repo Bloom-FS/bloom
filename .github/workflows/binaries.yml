@@ -69,6 +69,9 @@ jobs:
           c=bloom-fs-$v-${{ matrix.suffix }}; s=bloom-fs-server-$v-${{ matrix.suffix }}
           mkdir -p "dist/$c" "dist/$s"
           cp "client/target/$TARGET/release/bloom" "dist/$c/"
+          # the client keeps its debug info for local builds (Cargo.toml: debug = 1), about 55 MB of its ~66: the release
+          # drops it and keeps the symbols, so a panic still prints its location and backtraces their function names
+          strip --strip-debug "dist/$c/bloom"
           cp "server/target/$TARGET/release/bloom-server" "dist/$s/"
           for d in "dist/$c" "dist/$s"; do cp LICENSE-MIT LICENSE-APACHE NOTICE README.md "$d/"; done
           (cd dist && tar czf "$c.tar.gz" "$c" && tar czf "$s.tar.gz" "$s")
