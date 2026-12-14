@@ -46,7 +46,7 @@ cargo install --locked bloom-fs          # the client: the `bloom` command
 cargo install --locked bloom-fs-server   # the server: `bloom-server`, which also mints access tokens
 ```
 
-**Prebuilt** (Linux x86_64): each [release](https://github.com/Bloom-FS/bloom/releases) has archives of `bloom` and `bloom-server`: `-x86_64-linux` for glibc systems (`bloom` is static, `bloom-server` needs glibc 2.35 or newer), and `-x86_64-linux-musl`, fully static, for Alpine and other musl systems (`apk add fuse3` for `bloom mount`).
+**Prebuilt** (Linux x86_64 and aarch64): each [release](https://github.com/Bloom-FS/bloom/releases) has archives of `bloom` and `bloom-server` per architecture: `-<arch>-linux` for glibc systems (`bloom` is static, `bloom-server` needs glibc 2.35 or newer), and `-<arch>-linux-musl`, fully static, for Alpine and other musl systems (`apk add fuse3` for `bloom mount`).
 
 ## Use it
 
