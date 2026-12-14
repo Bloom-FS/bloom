@@ -3,7 +3,7 @@ resolver = "3"
 members = ["store-derive", "store", "core", "server"]
 
 [workspace.package]
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -29,9 +29,9 @@ type_complexity = "allow"
 
 [workspace.dependencies]
 # Internal crates: a path for the workspace build and a version for crates.io (cargo publish strips the path).
-bloom-fs-store-derive = { path = "store-derive", version = "1.1.1" }
-bloom-fs-store = { path = "store", version = "1.1.1" }
-bloom-fs-core = { path = "core", version = "1.1.1" }
+bloom-fs-store-derive = { path = "store-derive", version = "1.1.2" }
+bloom-fs-store = { path = "store", version = "1.1.2" }
+bloom-fs-core = { path = "core", version = "1.1.2" }
 tracing = "0.1.44"
 prometheus-client = "0.24.0"
 apache-avro = { version = "0.21", default-features = false }
