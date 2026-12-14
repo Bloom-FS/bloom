@@ -780,7 +780,7 @@ bloom: no such volume 'newvol'
 
 Exit codes: 0 ok, 1 error (also: `set` refused because the token is not an admin token), 5 no such volume, 64 bad `SIZE` or argument.
 
-Rights: reading the quota needs a token that covers the volume; `quota set` needs an **admin token**: the server's static token, or a signed token minted with `bloom-mint mint ... --admin` for that volume (see [OPERATIONS.md](OPERATIONS.md#tenants-and-volumes)).
+Rights: reading the quota needs a token that covers the volume; `quota set` needs an **admin token**: the server's static token, or a signed token minted with `bloom-server token mint ... --admin` for that volume (see [OPERATIONS.md](OPERATIONS.md#tenants-and-volumes)).
 
 ### delete-volume
 

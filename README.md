@@ -43,7 +43,7 @@ Building needs Rust and `protoc`.
 
 ```sh
 cargo install --locked bloom-fs          # the client: the `bloom` command
-cargo install --locked bloom-fs-server   # the server: `bloom-server` and `bloom-mint`
+cargo install --locked bloom-fs-server   # the server: `bloom-server`, which also mints access tokens
 ```
 
 ## Use it
@@ -68,7 +68,26 @@ bloom-server init /etc/bloom --san files.example.com --dsn "host=db.internal dbn
 bloom-server --config /etc/bloom/bloom.toml
 ```
 
-`init` writes a TLS certificate, a token signing key, an admin token and a commented `bloom.toml`. Point its `[object_store]` section at your S3 bucket, then give each user a token with `bloom-mint`. With S3 as the object store the server keeps no local state, so it can run under systemd, Docker or Kubernetes and be restarted at any time. Setup, every setting, monitoring, backup and upgrades: [docs/OPERATIONS.md](docs/OPERATIONS.md).
+`init` writes a TLS certificate, a token signing key, an admin token and a commented `bloom.toml`. Point its `[object_store]` section at your S3 bucket, then give each user a token (below). With S3 as the object store the server keeps no local state, so it can run under systemd, Docker or Kubernetes and be restarted at any time. Setup, every setting, monitoring, backup and upgrades: [docs/OPERATIONS.md](docs/OPERATIONS.md).
+
+### Give access
+
+Every user or machine needs an access token: who holds it, which volumes it opens, read-write or read-only, and until when. Mint one on the server host with the signing key `init` wrote:
+
+```sh
+bloom-server token mint --key /etc/bloom/signing.pk8 --kid k1 --sub alice --volume team-a,team-b --ttl 30d > alice.token
+bloom-server token mint --key /etc/bloom/signing.pk8 --kid k1 --sub ci --volume team-a --mode ro --ttl 7d > ci.token
+bloom-server token show alice.token      # what a token allows, and until when
+```
+
+Give the holder the token file and `/etc/bloom/ca.pem`. On their machine:
+
+```sh
+export BLOOM_URL=https://files.example.com:8443 BLOOM_CA=$HOME/ca.pem BLOOM_TOKEN_FILE=$HOME/alice.token
+bloom team-a mount ~/team-a
+```
+
+`--volume '*'` opens every volume; `--admin` adds the right to set the quota of those volumes and to delete them. A token cannot be revoked on its own, so keep `--ttl` short: replacing the signing key revokes every token it signed ([key rotation](docs/OPERATIONS.md#access-tokens)).
 
 ## How it works
 

@@ -1,8 +1,7 @@
 //! Signed per-volume tokens. The server only VERIFIES: Ed25519 public keys
-//! (kid -> key) come from the config, the signing key lives with the token issuer (`bloom-mint`, with the key `bloom-server init` writes, or an external issuer).
+//! (kid -> key) come from the config, the signing key lives with the token issuer (`bloom-server token mint`, with the key `bloom-server init` writes, or an external issuer).
 //!
 //! Token = `bloom2.<payload>.<sig>`: payload = base64url(JSON [`Claims`]), sig = base64url(Ed25519 over the ASCII bytes `bloom2.<payload>`).
-//! Shared by the server (`mod auth;`) and by the `bloom-mint` bin (`#[path] mod auth;`).
 use std::collections::HashMap;
 
 use base64::Engine as _;
@@ -163,28 +162,43 @@ fn split(token: &str) -> Result<(&str, &str, &str), AuthError> {
     Ok((&token[..PREFIX.len() + payload.len()], payload, sig))
 }
 
-/// Decodes the claims WITHOUT checking anything (for `bloom-mint list`).
+/// Decodes the claims WITHOUT checking anything (for `bloom-server token show`).
 pub fn decode_claims(token: &str) -> Result<Claims, AuthError> {
     let (_, payload, _) = split(token)?;
     let raw = B64.decode(payload).map_err(|_| AuthError::Malformed)?;
     serde_json::from_slice(&raw).map_err(|_| AuthError::Malformed)
 }
 
+/// Why `verify` refuses these claims whatever the key and the time (as `Malformed`), or None: also checked by `bloom-server
+/// token mint` before it signs.
+#[must_use]
+pub fn claims_problem(c: &Claims) -> Option<&'static str> {
+    if c.v != 2 {
+        return Some("unknown token version");
+    }
+    if c.sub.is_empty()
+        || c.sub.len() > 48
+        || !c
+            .sub
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        return Some("the holder name (--sub) must be 1 to 48 of A-Z a-z 0-9 . _ -");
+    }
+    if c.vols.is_empty() || c.vols.len() > 64 {
+        return Some("a token names 1 to 64 volumes");
+    }
+    if !matches!(c.mode.as_str(), "rw" | "ro") {
+        return Some("the mode must be rw or ro");
+    }
+    None
+}
+
 /// Full verification: structure, key id, signature, validity window, claim sanity.
 pub fn verify(token: &str, keys: &KeySet, now_s: i64) -> Result<Claims, AuthError> {
     let (signed, _, sig) = split(token)?;
     let claims = decode_claims(token)?;
-    if claims.v != 2
-        || claims.sub.is_empty()
-        || claims.sub.len() > 48
-        || !claims
-            .sub
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        || claims.vols.is_empty()
-        || claims.vols.len() > 64
-        || !matches!(claims.mode.as_str(), "rw" | "ro")
-    {
+    if claims_problem(&claims).is_some() {
         return Err(AuthError::Malformed);
     }
     let key = keys.keys.get(&claims.kid).ok_or(AuthError::UnknownKey)?;
@@ -201,7 +215,7 @@ pub fn verify(token: &str, keys: &KeySet, now_s: i64) -> Result<Claims, AuthErro
     Ok(claims)
 }
 
-// ---- minting (`bloom-mint` and the unit tests; the server never calls these)
+// ---- minting (`bloom-server init` and `bloom-server token`, offline; the running server never calls these)
 /// New key pair: (PKCS#8 private key bytes, 32-byte public key).
 pub fn keygen() -> Result<(Vec<u8>, Vec<u8>), String> {
     let rng = ring::rand::SystemRandom::new();

@@ -106,9 +106,9 @@ jobs:
           tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' server/rust-toolchain.toml)
           rustup toolchain install "$tc" --profile minimal
           echo "RUSTUP_TOOLCHAIN=$tc" >> "$GITHUB_ENV"
-      - name: Build bloom-server and bloom-mint
+      - name: Build bloom-server
         working-directory: server
-        run: cargo build --release --locked --bin bloom-server --bin bloom-mint
+        run: cargo build --release --locked --bin bloom-server
       - name: Build bloom (static, runs on any x86_64 Linux)
         run: scripts/build-static-client.sh gnu
       - name: Package
@@ -117,7 +117,7 @@ jobs:
           c=bloom-fs-$v-x86_64-linux; s=bloom-fs-server-$v-x86_64-linux
           mkdir -p "dist/$c" "dist/$s"
           cp client/target/x86_64-unknown-linux-gnu/release/bloom "dist/$c/"
-          cp server/target/release/bloom-server server/target/release/bloom-mint "dist/$s/"
+          cp server/target/release/bloom-server "dist/$s/"
           for d in "dist/$c" "dist/$s"; do cp LICENSE-MIT LICENSE-APACHE NOTICE README.md "$d/"; done
           (cd dist && tar czf "$c.tar.gz" "$c" && tar czf "$s.tar.gz" "$s" && sha256sum ./*.tar.gz > SHA256SUMS)
       - uses: actions/upload-artifact@v4
