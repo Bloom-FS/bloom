@@ -1543,7 +1543,7 @@ impl GrpcFs {
                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
                 let rpcs = { let st = c.stats.lock().unpoison(); let mut v: Vec<_> = st.iter().map(|(k, (n, ms))| format!("{k}={n}/{:.1}ms", ms / (*n).max(1) as f64)).collect(); v.sort(); v.join(" ") };
                 let bs = c.bat.st.lock().unpoison().stats;
-                eprintln!("bloom: STAT t={t:.1} rpc_total={} {rpcs} | {} | batch(batches/ops/split)={}/{}/{} lookup_lists(lists/hits)={}/{} flush_why[caller!=barrier]={} | optime {} | {}", c.rpcs.load(Ordering::Relaxed), if rpc_trace_on() { c.mem_state() } else { String::new() }, bs.batches, bs.ops, bs.splits, bs.lookup_lists, bs.lookup_list_hits, batch::flush_why_summary(), optime_summary(), c.stream.summary());
+                eprintln!("bloom: STAT t={t:.1} rpc_total={} {rpcs} | {} | batch(batches/ops/split)={}/{}/{} lookup_lists(lists/hits)={}/{} unlink_coalesced={} flush_why[caller!=barrier]={} | optime {} | {}", c.rpcs.load(Ordering::Relaxed), if rpc_trace_on() { c.mem_state() } else { String::new() }, bs.batches, bs.ops, bs.splits, bs.lookup_lists, bs.lookup_list_hits, bs.coalesced, batch::flush_why_summary(), optime_summary(), c.stream.summary());
             } }).ok();
         }
         if (opt.write || opt.setattr || opt.batch || opt.stream || opt.chunks || core.stream.on_cfg() || pidlog_on())

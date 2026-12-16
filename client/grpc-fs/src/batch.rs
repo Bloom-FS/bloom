@@ -381,6 +381,8 @@ pub struct BatchStats {
     pub lookup_lists: u64,
     /// lookups answered from such a listing (no round trip)
     pub lookup_list_hits: u64,
+    /// unlinks of a looked-up or open file whose move to the hidden name was rewritten into the plain unlink before it was sent (`unpark`)
+    pub coalesced: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -504,9 +506,31 @@ pub(crate) struct BState {
     known: HashMap<(u64, String), u64>,
     /// unlinked-while-open inodes, renamed to a hidden name on the server until the last release: ino -> (parent, hidden name)
     orphans: HashMap<u64, (u64, String)>,
+    /// orphans whose move to the hidden name is still in the queue (see `unpark`); cleared with the queue
+    parked: HashMap<u64, Parked>,
     /// inodes that got a second name through link(): their nlink must be tracked exactly
     linked: std::collections::HashSet<u64>,
     pub stats: BatchStats,
+}
+/// Where `BState::orphan` queued the move of (parent, name) to the hidden name: the queue slot, and the flush generation that
+/// slot belongs to (a flush takes the queue, so the slot means nothing in a later generation).
+struct Parked {
+    idx: usize,
+    gen: u64,
+    parent: u64,
+    name: String,
+}
+/// Does `o` use the inode `ino`, or the name `hidden` in any directory?
+fn op_uses(o: &pb::BatchOp, ino: u64, hidden: &str) -> bool {
+    match &o.op {
+        Some(BOp::Create(c)) => c.ino == ino || c.name == hidden,
+        Some(BOp::Write(w)) => w.ino == ino,
+        Some(BOp::Setattr(a)) => a.ino == ino,
+        Some(BOp::Unlink(n)) | Some(BOp::Rmdir(n)) => n.name == hidden,
+        Some(BOp::Rename(r)) => r.old_name == hidden || r.new_name == hidden,
+        Some(BOp::Link(l)) => l.ino == ino || l.new_name == hidden,
+        None => false,
+    }
 }
 /// A directory listed because its names were being looked up one by one (see `bat_lookup`): its entries, when, and at which flush
 /// generation. `ents` is None for a directory that did not fit in one ReadDir page (see `DirLists::too_big`).
@@ -585,6 +609,7 @@ impl Batcher {
                 hidden_on: cfg.hidden,
                 known: HashMap::new(),
                 orphans: HashMap::new(),
+                parked: HashMap::new(),
                 linked: Default::default(),
                 audit: std::env::var_os("BLOOM_AUDIT").map(|_| HashMap::new()),
                 stats: BatchStats::default(),
@@ -724,6 +749,7 @@ impl BState {
         self.ents.clear();
         self.nodes.clear();
         self.queue.clear();
+        self.parked.clear();
         self.live = 0;
         self.bytes = 0;
         self.first_at = None;
@@ -825,7 +851,7 @@ impl BState {
     /// Queue "rename (parent,name) -> (parent,hidden)" for the open inode `ino` and remember it as an orphan.
     fn orphan(&mut self, parent: u64, name: &str, ino: u64) {
         let hidden = hidden_name(ino);
-        self.push(pb::BatchOp {
+        let idx = self.push(pb::BatchOp {
             op: Some(BOp::Rename(pb::RenameOp {
                 old_parent: parent,
                 old_name: name.to_string(),
@@ -834,8 +860,56 @@ impl BState {
                 flags: 0,
             })),
         });
+        self.parked.insert(
+            ino,
+            Parked {
+                idx,
+                gen: self.flush_gen,
+                parent,
+                name: name.to_string(),
+            },
+        );
         self.orphans.insert(ino, (parent, hidden));
         self.known.remove(&(parent, name.to_string()));
+    }
+    /// The last reference to the orphan `ino`, parked as `hidden` under `parent`, is gone (last release, or FORGET of the kernel's
+    /// lookups). When its move to the hidden name is still in the queue and nothing queued after it uses the inode or the hidden name,
+    /// that op becomes the plain unlink of the original name, in the same place: the server never sees the hidden name, and one op is
+    /// sent instead of two (a `rm` of files the kernel had just looked up otherwise costs a rename AND an unlink each). Nothing could
+    /// reach the inode between the two ops, so the end state is the same. false: the move was sent already, or cannot be rewritten;
+    /// the caller deletes the hidden name as before.
+    fn unpark(&mut self, ino: u64, parent: u64, hidden: &str) -> bool {
+        let Some(p) = self.parked.remove(&ino) else {
+            return false;
+        };
+        if p.gen != self.flush_gen || p.parent != parent {
+            return false;
+        }
+        let queued = matches!(
+            self.queue.get(p.idx).and_then(|o| o.as_ref()).and_then(|o| o.op.as_ref()),
+            Some(BOp::Rename(r)) if r.old_parent == p.parent && r.old_name == p.name && r.new_parent == parent && r.new_name == hidden && r.flags == 0
+        );
+        if !queued
+            || self.queue[p.idx + 1..]
+                .iter()
+                .flatten()
+                .any(|o| op_uses(o, ino, hidden))
+        {
+            return false;
+        }
+        let op = pb::BatchOp {
+            op: Some(BOp::Unlink(pb::NameOp {
+                parent: p.parent,
+                name: p.name,
+            })),
+        };
+        let size = op_size(&op);
+        self.hist(format!("coalesced {} (was the move to {hidden})", op_desc(&op)));
+        if let Some(old) = self.queue[p.idx].replace(op) {
+            self.bytes = self.bytes.saturating_sub(op_size(&old)) + size;
+        }
+        self.stats.coalesced += 1;
+        true
     }
     /// A directory is about to be removed: the unlinked-while-open files parked under a hidden name INSIDE it would make the server answer ENOTEMPTY. Move them to the root first (their hidden name is unique per inode, and `orphans` keeps pointing at the new place so the last release deletes it there).
     fn relocate_orphans(&mut self, dir: u64) {
@@ -2579,6 +2653,12 @@ impl Core {
         };
         if last && g.unused(ino) {
             if let Some((parent, hidden)) = g.orphans.remove(&ino) {
+                if g.unpark(ino, parent, &hidden) {
+                    trace(format_args!(
+                        "CLOSE ino={ino} -> queued move to hidden became the unlink"
+                    ));
+                    return;
+                }
                 g.push(hidden_op(parent, hidden));
                 self.after_enqueue(g);
             }
@@ -2600,11 +2680,17 @@ impl Core {
         };
         if gone && g.unused(ino) {
             if let Some((parent, hidden)) = g.orphans.remove(&ino) {
-                trace(format_args!("FORGET ino={ino} -> delete hidden"));
                 if g.reaped.len() >= KNOWN_MAX {
                     g.reaped.clear();
                 }
                 g.reaped.insert(ino);
+                if g.unpark(ino, parent, &hidden) {
+                    trace(format_args!(
+                        "FORGET ino={ino} -> queued move to hidden became the unlink"
+                    ));
+                    return;
+                }
+                trace(format_args!("FORGET ino={ino} -> delete hidden"));
                 g.push(hidden_op(parent, hidden));
                 self.after_enqueue(g);
             }

@@ -3414,6 +3414,115 @@ fn unlink_of_a_closed_file_is_deleted_at_forget() {
     assert!(has_hidden(&s).is_empty() && !s.attrs.contains_key(&500));
 }
 
+/// every op the fake server applied, in order
+fn applied(h: &H) -> Vec<String> {
+    let s = h.srv.lock().unwrap();
+    s.batches.iter().flat_map(|b| kinds(&b.1)).collect()
+}
+
+#[test]
+fn unlink_then_forget_before_the_flush_sends_one_plain_unlink() {
+    // `rm` of files the kernel has just looked up: the queued move to the hidden name becomes the unlink itself (issue #16)
+    let h = setup(quiet());
+    h.lookup(1, "old").unwrap();
+    h.fs.unlink(ctx(), 1, &cs("old")).unwrap();
+    h.fs.forget(ctx(), 500, 1);
+    h.fsync().unwrap();
+    assert_eq!(applied(&h), vec!["unlink:old"]);
+    let s = h.srv.lock().unwrap();
+    assert!(has_hidden(&s).is_empty() && !s.attrs.contains_key(&500));
+    assert!(!s.ents.contains_key(&(1, "old".to_string())));
+}
+
+#[test]
+fn unlink_of_an_open_file_closed_and_forgotten_before_the_flush_sends_one_plain_unlink() {
+    let h = setup(quiet());
+    h.lookup(1, "old").unwrap();
+    h.open(500);
+    h.fs.unlink(ctx(), 1, &cs("old")).unwrap();
+    assert_eq!(h.read_all(500), b"hello", "readable while open");
+    h.close(500);
+    assert!(h.srv.lock().unwrap().attrs.contains_key(&500), "nothing sent yet");
+    h.fs.forget(ctx(), 500, 1);
+    h.fsync().unwrap();
+    assert_eq!(applied(&h), vec!["unlink:old"]);
+    let s = h.srv.lock().unwrap();
+    assert!(has_hidden(&s).is_empty() && !s.attrs.contains_key(&500));
+}
+
+#[test]
+fn the_last_close_after_the_forget_also_sends_one_plain_unlink() {
+    let h = setup(quiet());
+    h.lookup(1, "old").unwrap();
+    h.open(500);
+    h.fs.unlink(ctx(), 1, &cs("old")).unwrap();
+    h.fs.forget(ctx(), 500, 1);
+    assert_eq!(h.read_all(500), b"hello", "still open");
+    h.close(500);
+    h.fsync().unwrap();
+    assert_eq!(applied(&h), vec!["unlink:old"]);
+    assert!(!h.srv.lock().unwrap().attrs.contains_key(&500));
+}
+
+#[test]
+fn a_write_queued_after_the_unlink_keeps_the_move_to_the_hidden_name() {
+    // the inode is used after its move: rewriting the move into an unlink would leave that write without an inode
+    let h = setup(quiet());
+    h.lookup(1, "old").unwrap();
+    h.open(500);
+    h.fs.unlink(ctx(), 1, &cs("old")).unwrap();
+    h.write(500, 0, b"x");
+    h.close(500);
+    h.fs.forget(ctx(), 500, 1);
+    h.fsync().unwrap();
+    let ops = applied(&h);
+    assert!(ops.contains(&"rename:old>.bloom-del-500".to_string()), "{ops:?}");
+    assert_eq!(ops.last().map(String::as_str), Some("unlink:.bloom-del-500"), "{ops:?}");
+    let s = h.srv.lock().unwrap();
+    assert!(has_hidden(&s).is_empty() && !s.attrs.contains_key(&500));
+}
+
+#[test]
+fn unlink_recreate_then_forget_removes_only_the_old_file() {
+    let h = setup(quiet());
+    h.lookup(1, "old").unwrap();
+    h.fs.unlink(ctx(), 1, &cs("old")).unwrap();
+    let n = h.create(1, "old").unwrap();
+    h.write(n.inode, 0, b"new");
+    h.fs.forget(ctx(), 500, 1);
+    h.fsync().unwrap();
+    let ops = applied(&h);
+    assert_eq!(ops.first().map(String::as_str), Some("unlink:old"), "{ops:?}");
+    assert!(!ops.iter().any(|o| o.contains(".bloom-del-")), "{ops:?}");
+    let s = h.srv.lock().unwrap();
+    assert_eq!(s.ents[&(1, "old".to_string())], n.inode);
+    assert_eq!(s.data[&n.inode], b"new");
+    assert!(has_hidden(&s).is_empty() && !s.attrs.contains_key(&500));
+}
+
+#[test]
+fn many_deletes_of_looked_up_files_cost_one_op_each() {
+    // workload 3's delete phase in small: lookup, unlink, forget, file after file
+    let h = setup(quiet());
+    let made: Vec<u64> = (0..20).map(|i| h.create(1, &format!("f{i}")).unwrap().inode).collect();
+    h.fsync().unwrap();
+    for ino in made {
+        h.fs.forget(ctx(), ino, 1); // the kernel drops the create's reference (the benchmark remounts here)
+    }
+    let before = h.srv.lock().unwrap().batches.len();
+    for i in 0..20 {
+        let e = h.lookup(1, &format!("f{i}")).unwrap();
+        h.fs.unlink(ctx(), 1, &cs(&format!("f{i}"))).unwrap();
+        h.fs.forget(ctx(), e.inode, 1);
+    }
+    h.fsync().unwrap();
+    let s = h.srv.lock().unwrap();
+    let ops: Vec<String> = s.batches[before..].iter().flat_map(|b| kinds(&b.1)).collect();
+    assert_eq!(ops.len(), 20, "{ops:?}");
+    assert!(ops.iter().all(|o| o.starts_with("unlink:f")), "{ops:?}");
+    assert!(has_hidden(&s).is_empty());
+}
+
 #[test]
 fn two_handles_both_must_close() {
     let h = setup(quiet());
