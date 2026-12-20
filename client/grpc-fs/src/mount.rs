@@ -6,9 +6,15 @@
 //! Shutdown rules: an external unmount (`fusermount -u`, `bloom umount`) ends the request loops, a signal
 //! (SIGTERM / SIGINT) wakes them and unmounts; both end in an explicit final flush (`final_flush_all_devices()`); undelivered data = ONE loud line and exit status 75.
 //! A background mount also writes its messages to a log file next to its control socket (`ctl_log_path`): `bloom flush` / `bloom umount` quote its refusal lines.
+#[cfg(not(target_os = "macos"))]
 use crate::adapter_fuse::FuseFs;
+// macOS: the mount backend is fuset.rs (libfuse-t)
+#[cfg(target_os = "macos")]
+use crate::fuset as macfuse;
 use crate::{BatchCfg, Config, GrpcFs, Opt};
+#[cfg(not(target_os = "macos"))]
 use fuse_backend_rs::api::server::Server;
+#[cfg(not(target_os = "macos"))]
 use fuse_backend_rs::transport::{FuseSession, Writer};
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -110,6 +116,7 @@ extern "C" fn on_usr2(_: libc::c_int) {
 }
 
 /// is `mp` still a mount point in this mount namespace? (the end of the session after `umount` shows up as a channel error: normal, not worth a log line)
+#[cfg(not(target_os = "macos"))]
 fn still_mounted(mp: &std::path::Path) -> bool {
     let m = mp.to_string_lossy();
     std::fs::read_to_string("/proc/self/mountinfo")
@@ -750,64 +757,84 @@ pub fn run(o: MountOpts) -> i32 {
         Ok(f) => Arc::new(f),
         Err(e) => return fail(1, format!("cannot connect to the server: {e}")),
     };
+    #[cfg(not(target_os = "macos"))]
     let server = Arc::new(Server::new(FuseFs::new(fs.clone())));
     let readonly = is_commit(&branch);
-    let mut session = match FuseSession::new(
-        &mp,
-        &format!(
-            "bloom:{}:{}",
-            o.volume,
-            if branch.is_empty() { "main" } else { &branch }
-        ),
-        "bloom",
-        readonly,
-    ) {
+    let fsname = format!(
+        "bloom:{}:{}",
+        o.volume,
+        if branch.is_empty() { "main" } else { &branch }
+    );
+    // macOS: libfuse serves the mount (FSKit has no /dev/fuse channel), see macfuse.rs
+    #[cfg(target_os = "macos")]
+    let session = match macfuse::Session::mount(&mp, &fsname, "bloom", readonly, o.allow_other, fs.clone()) {
+        Ok(s) => Arc::new(s),
+        Err(e) => return fail(1, format!("fuse session: {e}")),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut session = match FuseSession::new(&mp, &fsname, "bloom", readonly) {
         Ok(s) => s,
         Err(e) => return fail(1, format!("fuse session: {e}")),
     };
-    session.set_allow_other(o.allow_other);
-    // a personal mount (no allow_other): the kernel already limits the mount to the mounting user, so the user may do what the server allows (the server trusts the Caller);
-    // default_permissions would make the kernel refuse a non-root user every write in the root-owned volume root. With allow_other the kernel enforces the mode bits.
-    session.set_default_permissions(o.allow_other);
-    if let Some((u, g)) = o.test_owner {
-        session.set_owner_ids(u, g);
-    }
-    if let Err(e) = session.mount() {
-        return fail(
-            1,
-            format!("mount failed ({e}); is /dev/fuse available and fusermount3 installed (or run as root)?"),
-        );
+    #[cfg(not(target_os = "macos"))]
+    {
+        session.set_allow_other(o.allow_other);
+        // a personal mount (no allow_other): the kernel already limits the mount to the mounting user, so the user may do what the server allows (the server trusts the Caller);
+        // default_permissions would make the kernel refuse a non-root user every write in the root-owned volume root. With allow_other the kernel enforces the mode bits.
+        session.set_default_permissions(o.allow_other);
+        if let Some((u, g)) = o.test_owner {
+            session.set_owner_ids(u, g);
+        }
+        if let Err(e) = session.mount() {
+            return fail(
+                1,
+                format!("mount failed ({e}); is /dev/fuse available and fusermount3 installed (or run as root)?"),
+            );
+        }
     }
     let mut workers = vec![];
-    for _ in 0..o.workers {
-        let mut ch = match session.new_channel() {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = session.umount();
-                return fail(1, format!("channel: {e}"));
-            }
-        };
-        let srv = server.clone();
-        let wmp = mp.clone();
+    #[cfg(target_os = "macos")]
+    {
+        // one thread runs libfuse's loop until the mount ends (umount, or the signal path below)
+        let s = session.clone();
         workers.push(std::thread::spawn(move || {
-            loop {
-                match ch.get_request() {
-                    Ok(Some((r, w))) => {
-                        if let Err(e) = srv.handle_message(r, Writer::FuseDev(w), None, None) {
-                            eprintln!("bloom mount: request error: {e:?}");
-                        }
-                    }
-                    Ok(None) => break,
-                    // an 'epoll error' / ENODEV after the mount was removed (`umount`, `fusermount -u`, a signal) is the normal end of the session; anything else is reported
-                    Err(e) => {
-                        if !(SIG.load(Ordering::SeqCst) || !still_mounted(&wmp)) {
-                            eprintln!("bloom mount: channel closed: {e}");
-                        }
-                        break;
-                    }
-                }
+            if let Err(e) = s.run(o.workers as u32) {
+                eprintln!("bloom mount: {e}");
             }
         }));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        for _ in 0..o.workers {
+            let mut ch = match session.new_channel() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = session.umount();
+                    return fail(1, format!("channel: {e}"));
+                }
+            };
+            let srv = server.clone();
+            let wmp = mp.clone();
+            workers.push(std::thread::spawn(move || {
+                loop {
+                    match ch.get_request() {
+                        Ok(Some((r, w))) => {
+                            if let Err(e) = srv.handle_message(r, Writer::FuseDev(w), None, None) {
+                                eprintln!("bloom mount: request error: {e:?}");
+                            }
+                        }
+                        Ok(None) => break,
+                        // an 'epoll error' / ENODEV after the mount was removed (`umount`, `fusermount -u`, a signal) is the normal end of the session; anything else is reported
+                        Err(e) => {
+                            if !(SIG.load(Ordering::SeqCst) || !still_mounted(&wmp)) {
+                                eprintln!("bloom mount: channel closed: {e}");
+                            }
+                            break;
+                        }
+                    }
+                }
+            }));
+        }
     }
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
@@ -905,7 +932,10 @@ pub fn run(o: MountOpts) -> i32 {
         eprintln!("bloom mount: signal received: flushing, then unmounting");
         // data first: everything buffered goes to the server while the mount still answers; then the mount goes away
         let _ = crate::flush_all_devices();
+        // macOS: the session's wake and umount return ()
+        #[allow(clippy::let_unit_value)]
         let _ = session.wake();
+        #[allow(clippy::let_unit_value)]
         let _ = session.umount();
     }
     for w in workers {

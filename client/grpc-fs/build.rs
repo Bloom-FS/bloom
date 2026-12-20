@@ -6,5 +6,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tonic_build::configure()
         .build_server(true)
         .compile_protos(&[p], &["proto"])?;
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // the mount backend is fuset.rs over libfuse-t (brew install fuse-t), in /usr/local/lib; its install name is
+        // @rpath, so the binaries need the directory it is installed in
+        println!("cargo:rustc-link-search=native=/usr/local/lib");
+        println!("cargo:rustc-link-arg-bins=-Wl,-rpath,/usr/local/lib");
+    }
     Ok(())
 }
