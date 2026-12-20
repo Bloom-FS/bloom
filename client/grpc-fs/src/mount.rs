@@ -8,9 +8,10 @@
 //! A background mount also writes its messages to a log file next to its control socket (`ctl_log_path`): `bloom flush` / `bloom umount` quote its refusal lines.
 #[cfg(not(target_os = "macos"))]
 use crate::adapter_fuse::FuseFs;
-// macOS: the mount backend is fuset.rs (libfuse-t)
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", fuse_t))]
 use crate::fuset as macfuse;
+#[cfg(all(target_os = "macos", not(fuse_t)))]
+use crate::macfuse;
 use crate::{BatchCfg, Config, GrpcFs, Opt};
 #[cfg(not(target_os = "macos"))]
 use fuse_backend_rs::api::server::Server;

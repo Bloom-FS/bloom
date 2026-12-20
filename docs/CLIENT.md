@@ -1,6 +1,6 @@
 # The client: `bloom`
 
-`bloom` is one binary: a FUSE mount client and the CLI for every user-facing command (branches, tags, volumes, quota), all over gRPC. Linux (needs `/dev/fuse`, and `fusermount3` for non-root users) and macOS (needs `brew install fuse-t`).
+`bloom` is one binary: a FUSE mount client and the CLI for every user-facing command (branches, tags, volumes, quota), all over gRPC. Linux (needs `/dev/fuse`, and `fusermount3` for non-root users) and macOS (fuse-t by default; macFUSE 5 with FSKit with `BLOOM_MACOS_FUSE=macfuse` at build time).
 
 This page is about the mount: how it behaves, its options and its knobs. Every command (`mount`, `umount`, `flush`, `branch`, `merge`, `tag`, `quota`, ...), how `bloom` finds its server, and the exit codes are in [CLI.md](CLI.md); `bloom help` and `bloom help COMMAND` print the same help without a server.
 

@@ -13,8 +13,10 @@ pub use adapter_fuse::FuseFs;
 pub mod batch;
 pub mod blocks;
 pub mod direct;
-#[cfg(all(feature = "fuse", target_os = "macos"))]
+#[cfg(all(feature = "fuse", target_os = "macos", fuse_t))]
 pub mod fuset;
+#[cfg(all(feature = "fuse", target_os = "macos", not(fuse_t)))]
+pub mod macfuse;
 #[cfg(feature = "fuse")]
 pub mod mount;
 pub mod phasetrace;
