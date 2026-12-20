@@ -244,6 +244,7 @@ fn ctl_flush_as(path: &Path, who: &str) -> i32 {
     }
 }
 /// the process at the other end of a connected Unix socket (the mount that listens on its control socket)
+#[cfg(target_os = "linux")]
 fn peer_pid(s: &UnixStream) -> Option<i32> {
     use std::os::unix::io::AsRawFd;
     let mut c: libc::ucred = unsafe { std::mem::zeroed() };
@@ -258,6 +259,40 @@ fn peer_pid(s: &UnixStream) -> Option<i32> {
         )
     };
     (r == 0 && c.pid > 0).then_some(c.pid)
+}
+/// macOS: SO_PEERCRED does not exist; LOCAL_PEERPID gives the pid of the peer.
+#[cfg(target_os = "macos")]
+fn peer_pid(s: &UnixStream) -> Option<i32> {
+    use std::os::unix::io::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    let r = unsafe {
+        libc::getsockopt(
+            s.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            &mut pid as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    (r == 0 && pid > 0).then_some(pid)
+}
+/// pipe2(O_CLOEXEC). macOS has no pipe2: pipe, then FD_CLOEXEC on both ends (same result, two more syscalls).
+#[cfg(target_os = "linux")]
+fn pipe_cloexec(fds: &mut [i32; 2]) -> i32 {
+    unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }
+}
+#[cfg(not(target_os = "linux"))]
+fn pipe_cloexec(fds: &mut [i32; 2]) -> i32 {
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return -1;
+    }
+    for &fd in fds.iter() {
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return -1;
+        }
+    }
+    0
 }
 /// a line of the mount's log that says something was not stored (a refusal, a failed batch, undelivered data at a flush or at exit)
 fn undelivered_line(l: &str) -> bool {
@@ -451,7 +486,7 @@ pub fn prepare(o: &MountOpts) -> Result<(String, bool), (i32, String)> {
 /// fork into the background; returns the pipe the child reports on (the parent never returns: it prints the child's error, if any, and exits with the child's code)
 fn daemonize() -> Result<i32, String> {
     let mut fds = [0i32; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+    if pipe_cloexec(&mut fds) != 0 {
         return Err("pipe failed".into());
     }
     match unsafe { libc::fork() } {
@@ -545,7 +580,7 @@ fn tee_start(log: &Path, header: &str) -> Result<Tee, String> {
     f.write_all(header.as_bytes())
         .map_err(|e| format!("{}: {e}", log.display()))?;
     let mut fds = [0i32; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+    if pipe_cloexec(&mut fds) != 0 {
         return Err(format!("pipe: {}", std::io::Error::last_os_error()));
     }
     let saved = unsafe { libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3) };

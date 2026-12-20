@@ -4,7 +4,9 @@
 //! BIG_WRITES + MAX_PAGES (1 MiB writes), the locks when enabled, and NOT the writeback cache (our contract is write-through, errors at close).
 use crate::GrpcFs;
 use crate::fsapi::{self, FileSystem as Neutral};
-use fuse_backend_rs::abi::fuse_abi::{CreateIn, FOPEN_IN_KILL_SUIDGID, WRITE_KILL_PRIV};
+#[cfg(target_os = "linux")]
+use fuse_backend_rs::abi::fuse_abi::WRITE_KILL_PRIV;
+use fuse_backend_rs::abi::fuse_abi::{CreateIn, FOPEN_IN_KILL_SUIDGID};
 use fuse_backend_rs::api::filesystem as f;
 use fuse_backend_rs::api::filesystem::{
     Context, Entry, FileLock, FsOptions, OpenOptions, SetattrValid, ZeroCopyReader, ZeroCopyWriter,
@@ -130,17 +132,17 @@ impl f::FileSystem for FuseFs {
     fn removexattr(&self, ctx: &Context, inode: u64, name: &CStr) -> io::Result<()> {
         self.0.removexattr(cx(ctx), inode, name)
     }
-    fn getattr(&self, ctx: &Context, inode: u64, handle: Option<u64>) -> io::Result<(libc::stat64, Duration)> {
+    fn getattr(&self, ctx: &Context, inode: u64, handle: Option<u64>) -> io::Result<(crate::fsapi::stat64, Duration)> {
         self.0.getattr(cx(ctx), inode, handle)
     }
     fn setattr(
         &self,
         ctx: &Context,
         inode: u64,
-        attr: libc::stat64,
+        attr: crate::fsapi::stat64,
         handle: Option<u64>,
         valid: SetattrValid,
-    ) -> io::Result<(libc::stat64, Duration)> {
+    ) -> io::Result<(crate::fsapi::stat64, Duration)> {
         self.0.setattr(
             cx(ctx),
             inode,
@@ -244,6 +246,14 @@ impl f::FileSystem for FuseFs {
         flags: u32,
         fuse_flags: u32,
     ) -> io::Result<usize> {
+        // macFUSE's ABI has no FUSE_WRITE_KILL_PRIV, so its kernel never sets the bit
+        #[cfg(target_os = "linux")]
+        let kill_priv = fuse_flags & WRITE_KILL_PRIV != 0;
+        #[cfg(not(target_os = "linux"))]
+        let kill_priv = {
+            let _ = fuse_flags;
+            false
+        };
         self.0.write(
             cx(ctx),
             inode,
@@ -253,7 +263,7 @@ impl f::FileSystem for FuseFs {
             offset,
             lock_owner,
             delayed_write,
-            fuse_flags & WRITE_KILL_PRIV != 0,
+            kill_priv,
             flags,
         )
     }
@@ -288,7 +298,7 @@ impl f::FileSystem for FuseFs {
     fn access(&self, ctx: &Context, inode: u64, mask: u32) -> io::Result<()> {
         self.0.access(cx(ctx), inode, mask)
     }
-    fn statfs(&self, ctx: &Context, inode: u64) -> io::Result<libc::statvfs64> {
+    fn statfs(&self, ctx: &Context, inode: u64) -> io::Result<crate::fsapi::statvfs64> {
         self.0.statfs(cx(ctx), inode)
     }
     fn opendir(&self, ctx: &Context, inode: u64, flags: u32) -> io::Result<(Option<u64>, OpenOptions)> {

@@ -1779,13 +1779,21 @@ impl Core {
                 attr.mode,
                 match coh.ttl_override() {
                     x if x >= 0 => Duration::from_millis(x as u64),
-                    _ if attr.mode & libc::S_IFMT == libc::S_IFREG && coh.is_managed(e.ino) => Duration::ZERO,
+                    _ if attr.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFREG
+                        && coh.is_managed(e.ino) =>
+                    {
+                        Duration::ZERO
+                    }
                     _ => Duration::from_millis(e.attr_ttl_ms as u64),
                 },
             ),
             entry_timeout: match coh.ttl_override() {
                 x if x >= 0 => Duration::from_millis(x as u64),
-                _ if attr.mode & libc::S_IFMT == libc::S_IFREG && coh.is_managed(e.ino) => Duration::ZERO,
+                _ if attr.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFREG
+                    && coh.is_managed(e.ino) =>
+                {
+                    Duration::ZERO
+                }
                 _ => Duration::from_millis(e.entry_ttl_ms as u64),
             },
         }
@@ -2036,7 +2044,11 @@ impl Core {
                 .lock()
                 .unpoison()
                 .get(&ino)
-                .and_then(|n| n.attr.as_ref().map(|(a, _)| a.mode & (libc::S_ISUID | libc::S_ISGID)))
+                .and_then(|n| {
+                    n.attr
+                        .as_ref()
+                        .map(|(a, _)| a.mode & (crate::fsapi::mode_bits::S_ISUID | crate::fsapi::mode_bits::S_ISGID))
+                })
                 .unwrap_or(0);
             if bits == 0 {
                 return Ok(());
@@ -2092,15 +2104,15 @@ impl Core {
                 }
             }
         };
-        if cur & libc::S_IFMT != libc::S_IFREG {
+        if cur & crate::fsapi::mode_bits::S_IFMT != crate::fsapi::mode_bits::S_IFREG {
             return Ok(());
         }
         let mut new = cur & 0o7777;
-        if new & libc::S_ISUID != 0 {
-            new &= !libc::S_ISUID;
+        if new & crate::fsapi::mode_bits::S_ISUID != 0 {
+            new &= !crate::fsapi::mode_bits::S_ISUID;
         }
-        if new & libc::S_ISGID != 0 && new & 0o010 != 0 {
-            new &= !libc::S_ISGID;
+        if new & crate::fsapi::mode_bits::S_ISGID != 0 && new & 0o010 != 0 {
+            new &= !crate::fsapi::mode_bits::S_ISGID;
         }
         if new == cur & 0o7777 {
             self.kp_mark(ino);
@@ -2603,10 +2615,10 @@ impl Core {
 }
 
 impl GrpcFs {
-    fn stat(a: &pb::Attr) -> libc::stat64 {
-        let mut st: libc::stat64 = unsafe { std::mem::zeroed() };
+    fn stat(a: &pb::Attr) -> crate::fsapi::stat64 {
+        let mut st: crate::fsapi::stat64 = unsafe { std::mem::zeroed() };
         st.st_ino = a.ino;
-        st.st_mode = a.mode;
+        st.st_mode = a.mode as _;
         st.st_nlink = a.nlink as _;
         st.st_uid = a.uid;
         st.st_gid = a.gid;
@@ -2646,14 +2658,14 @@ impl GrpcFs {
     }
     /// a multiply-linked file (not a directory): its attributes change when ANOTHER name is renamed over / unlinked / linked (a Batch result carries only the moved inode's attributes): the kernel must ask again every time (attr timeout 0)
     pub(crate) fn nl_ttl(nlink: u32, mode: u32, ttl: Duration) -> Duration {
-        if nlink > 1 && mode & libc::S_IFMT != libc::S_IFDIR {
+        if nlink > 1 && mode & crate::fsapi::mode_bits::S_IFMT != crate::fsapi::mode_bits::S_IFDIR {
             Duration::ZERO
         } else {
             ttl
         }
     }
     fn attr_ttl_for(&self, ino: u64, mode: u32) -> Duration {
-        if mode & libc::S_IFMT == libc::S_IFREG && self.core.coh.is_managed(ino) {
+        if mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFREG && self.core.coh.is_managed(ino) {
             Duration::ZERO
         } else {
             self.attr_ttl()
@@ -2821,7 +2833,7 @@ impl GrpcFs {
         analyze::lookup(parent, &nm, r.as_ref().ok().map(|e| e.inode));
         r
     }
-    fn getattr_impl(&self, ctx: Context, inode: u64, h: Option<u64>) -> io::Result<(libc::stat64, Duration)> {
+    fn getattr_impl(&self, ctx: Context, inode: u64, h: Option<u64>) -> io::Result<(crate::fsapi::stat64, Duration)> {
         let _og = opctx("getattr", &ctx, format!("ino={inode} fh={h:?}"));
         trace(format_args!("getattr ino={inode} fh={}", h.is_some()));
         let c = &self.core;
@@ -2998,13 +3010,15 @@ impl FileSystem for GrpcFs {
         }
         r
     }
-    fn getattr(&self, ctx: Context, inode: u64, h: Option<u64>) -> io::Result<(libc::stat64, Duration)> {
+    fn getattr(&self, ctx: Context, inode: u64, h: Option<u64>) -> io::Result<(crate::fsapi::stat64, Duration)> {
         if self.core.blk_refused(inode).is_some() {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         } // the server refused this file's data: no attribute of a file that is not stored
         let (mut st, ttl) = self.getattr_impl(ctx, inode, h)?;
         // block store: whatever path answered (node attributes, Batch overlay, server), a regular file with staged, uncommitted bytes is at least as big as this mount wrote it (the kernel maps the file with the size of this reply)
-        if st.st_mode & libc::S_IFMT == libc::S_IFREG {
+        if (crate::fsapi::mode_bits::of(st.st_mode)) & crate::fsapi::mode_bits::S_IFMT
+            == crate::fsapi::mode_bits::S_IFREG
+        {
             if let Some(ps) = self
                 .core
                 .blk_pubsize(inode, st.st_ctime * 1_000_000_000 + st.st_ctime_nsec)
@@ -3015,7 +3029,9 @@ impl FileSystem for GrpcFs {
                 }
             }
         }
-        if st.st_mode & libc::S_IFMT == libc::S_IFREG {
+        if (crate::fsapi::mode_bits::of(st.st_mode)) & crate::fsapi::mode_bits::S_IFMT
+            == crate::fsapi::mode_bits::S_IFREG
+        {
             if let Some(ws) = self
                 .core
                 .blk_written_size(inode)
@@ -3027,7 +3043,9 @@ impl FileSystem for GrpcFs {
                 }
             }
         }
-        if st.st_mode & libc::S_IFMT == libc::S_IFREG {
+        if (crate::fsapi::mode_bits::of(st.st_mode)) & crate::fsapi::mode_bits::S_IFMT
+            == crate::fsapi::mode_bits::S_IFREG
+        {
             // times: at the write / at an own change, never backwards
             let (mut m, mut c) = (
                 st.st_mtime * 1_000_000_000 + st.st_mtime_nsec,
@@ -3039,7 +3057,11 @@ impl FileSystem for GrpcFs {
             st.st_ctime = c.div_euclid(1_000_000_000);
             st.st_ctime_nsec = c.rem_euclid(1_000_000_000);
         }
-        if st.st_size == 0 && st.st_mode & libc::S_IFMT == libc::S_IFREG && self.core.blk_touched(inode) {
+        if st.st_size == 0
+            && (crate::fsapi::mode_bits::of(st.st_mode)) & crate::fsapi::mode_bits::S_IFMT
+                == crate::fsapi::mode_bits::S_IFREG
+            && self.core.blk_touched(inode)
+        {
             let c = &self.core;
             let na = c
                 .nodes
@@ -3060,17 +3082,17 @@ impl FileSystem for GrpcFs {
         if self.core.bat.cfg.hidden && self.core.bat_is_orphan(inode) {
             st.st_nlink = 0;
         }
-        let ttl = Self::nl_ttl(st.st_nlink as u32, st.st_mode, ttl);
+        let ttl = Self::nl_ttl(st.st_nlink as u32, crate::fsapi::mode_bits::of(st.st_mode), ttl);
         Ok((st, ttl))
     }
     fn setattr(
         &self,
         ctx: Context,
         inode: u64,
-        attr: libc::stat64,
+        attr: crate::fsapi::stat64,
         h: Option<u64>,
         valid: SetattrValid,
-    ) -> io::Result<(libc::stat64, Duration)> {
+    ) -> io::Result<(crate::fsapi::stat64, Duration)> {
         let _og = opctx("setattr", &ctx, format!("ino={inode}"));
         self.core.ro()?;
         self.core.ra_drop(inode);
@@ -3152,7 +3174,7 @@ impl FileSystem for GrpcFs {
                 &ctx,
                 inode,
                 mask,
-                attr.st_mode,
+                crate::fsapi::mode_bits::of(attr.st_mode),
                 attr.st_uid,
                 attr.st_gid,
                 attr.st_size as u64,
@@ -3186,8 +3208,8 @@ impl FileSystem for GrpcFs {
                         since: Instant::now(),
                     });
                     if mask & 1 != 0 {
-                        p.mode = attr.st_mode & 0o7777;
-                        a.mode = (a.mode & libc::S_IFMT) | p.mode;
+                        p.mode = (crate::fsapi::mode_bits::of(attr.st_mode)) & 0o7777;
+                        a.mode = (a.mode & crate::fsapi::mode_bits::S_IFMT) | p.mode;
                     }
                     if mask & 2 != 0 {
                         p.uid = attr.st_uid;
@@ -3219,7 +3241,7 @@ impl FileSystem for GrpcFs {
             ctx: c.ctx(&ctx),
             ino: inode,
             mask,
-            mode: attr.st_mode & 0o7777,
+            mode: (crate::fsapi::mode_bits::of(attr.st_mode)) & 0o7777,
             uid: attr.st_uid,
             gid: attr.st_gid,
             size: attr.st_size as u64,
@@ -3262,9 +3284,13 @@ impl FileSystem for GrpcFs {
             self.core.ro()?;
             let nm = name(n)?;
             if self.core.opt.batch {
-                let a = self
-                    .core
-                    .bat_create(&ctx, parent, &nm, libc::S_IFLNK | 0o777, Some(target(linkname)?))?;
+                let a = self.core.bat_create(
+                    &ctx,
+                    parent,
+                    &nm,
+                    crate::fsapi::mode_bits::S_IFLNK | 0o777,
+                    Some(target(linkname)?),
+                )?;
                 return Ok(self.batch_entry(&a, self.core.bat_ttl()));
             }
             let req = pb::SymlinkReq {
@@ -3300,9 +3326,13 @@ impl FileSystem for GrpcFs {
             let nm = name(n)?;
             trace(format_args!("mkdir parent={parent} {nm}"));
             if self.core.opt.batch {
-                let a = self
-                    .core
-                    .bat_create(&ctx, parent, &nm, libc::S_IFDIR | (mode & !umask & 0o7777), None)?;
+                let a = self.core.bat_create(
+                    &ctx,
+                    parent,
+                    &nm,
+                    crate::fsapi::mode_bits::S_IFDIR | (mode & !umask & 0o7777),
+                    None,
+                )?;
                 return Ok(self.batch_entry(&a, self.core.bat_ttl()));
             }
             let req = pb::MkdirReq {
@@ -3353,10 +3383,16 @@ impl FileSystem for GrpcFs {
             self.core.ro()?;
             let nm = name(n)?;
             let c = &self.core;
-            let ty = mode & libc::S_IFMT;
-            if ty == libc::S_IFREG || ty == 0 {
+            let ty = mode & crate::fsapi::mode_bits::S_IFMT;
+            if ty == crate::fsapi::mode_bits::S_IFREG || ty == 0 {
                 if c.opt.batch {
-                    let a = c.bat_create(&ctx, parent, &nm, libc::S_IFREG | (mode & !umask & 0o7777), None)?;
+                    let a = c.bat_create(
+                        &ctx,
+                        parent,
+                        &nm,
+                        crate::fsapi::mode_bits::S_IFREG | (mode & !umask & 0o7777),
+                        None,
+                    )?;
                     return Ok(self.batch_entry(&a, c.bat_ttl()));
                 }
                 let req = pb::CreateReq {
@@ -3381,7 +3417,13 @@ impl FileSystem for GrpcFs {
                 c.touch_dir(parent, &nm, Some((e.ino, false)), false);
                 return Ok(self.entry(e));
             }
-            if !matches!(ty, libc::S_IFIFO | libc::S_IFSOCK | libc::S_IFCHR | libc::S_IFBLK) {
+            if !matches!(
+                ty,
+                crate::fsapi::mode_bits::S_IFIFO
+                    | crate::fsapi::mode_bits::S_IFSOCK
+                    | crate::fsapi::mode_bits::S_IFCHR
+                    | crate::fsapi::mode_bits::S_IFBLK
+            ) {
                 return Err(io::Error::from_raw_os_error(libc::EINVAL));
             }
             // fifo / socket / device nodes: a direct Mknod RPC (the Batch queue is flushed first to keep the order)
@@ -3993,7 +4035,13 @@ impl FileSystem for GrpcFs {
             let nm = name(n)?;
             let c = &self.core;
             if c.opt.batch {
-                let a = c.bat_create(&ctx, parent, &nm, libc::S_IFREG | (mode & !umask & 0o7777), None)?;
+                let a = c.bat_create(
+                    &ctx,
+                    parent,
+                    &nm,
+                    crate::fsapi::mode_bits::S_IFREG | (mode & !umask & 0o7777),
+                    None,
+                )?;
                 c.bat_opened(a.ino);
                 return Ok((self.batch_entry(&a, c.bat_ttl()), Some(0), c.coh.open_opts()));
             }
@@ -4456,7 +4504,7 @@ impl FileSystem for GrpcFs {
         eprintln!("bloom: OPTIME {}", optime_summary());
         eprintln!("bloom: RPCTIME {}", self.rpc_time_summary());
     }
-    fn statfs(&self, ctx: Context, _inode: u64) -> io::Result<libc::statvfs64> {
+    fn statfs(&self, ctx: Context, _inode: u64) -> io::Result<crate::fsapi::statvfs64> {
         let _og = opctx("statfs", &ctx, String::new());
         let req = pb::StatFsReq {
             ctx: self.core.ctx(&ctx),
@@ -4465,7 +4513,7 @@ impl FileSystem for GrpcFs {
             let req = req.clone();
             async move { c.stat_fs(req).await }
         })?;
-        let mut st: libc::statvfs64 = unsafe { std::mem::zeroed() };
+        let mut st: crate::fsapi::statvfs64 = unsafe { std::mem::zeroed() };
         st.f_bsize = r.bsize as _;
         st.f_frsize = r.bsize as _;
         st.f_blocks = r.blocks as _;

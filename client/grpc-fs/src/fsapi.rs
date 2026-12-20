@@ -2,14 +2,38 @@
 //!
 //! `GrpcFs` implements this trait; it does not depend on any FUSE library. A thin adapter turns it into the trait of the
 //! library that carries the requests: `adapter_fuse` (feature `fuse`, used by `bloom mount`) for fuse-backend-rs. The names, fields,
-//! signatures and bit values mirror the FUSE kernel ABI (in the shape of libkrun's `fs::FileSystem`). Linux only (`libc::stat64`, `libc::statvfs64`).
+//! signatures and bit values mirror the FUSE kernel ABI (in the shape of libkrun's `fs::FileSystem`). Linux and macOS: `stat64` and `statvfs64` name the libc structs of each platform.
 //! Byte transfer uses plain `io::Read` / `io::Write` (no zero-copy interface).
 use bitflags::bitflags;
 use std::ffi::CStr;
 use std::io;
 use std::time::Duration;
 
+// macOS has no stat64/statvfs64 in libc: its stat and statvfs are already 64-bit there.
+#[cfg(target_os = "macos")]
+pub use libc::{stat as stat64, statvfs as statvfs64};
+#[cfg(target_os = "linux")]
 pub use libc::{stat64, statvfs64};
+
+/// File-type and setid bits as u32 on every platform: libc's `S_I*` are `mode_t`, u32 on Linux but u16 on macOS.
+pub mod mode_bits {
+    pub const S_IFMT: u32 = libc::S_IFMT as _;
+    pub const S_IFBLK: u32 = libc::S_IFBLK as _;
+    pub const S_IFCHR: u32 = libc::S_IFCHR as _;
+    pub const S_IFDIR: u32 = libc::S_IFDIR as _;
+    pub const S_IFIFO: u32 = libc::S_IFIFO as _;
+    pub const S_IFLNK: u32 = libc::S_IFLNK as _;
+    pub const S_IFREG: u32 = libc::S_IFREG as _;
+    pub const S_IFSOCK: u32 = libc::S_IFSOCK as _;
+    pub const S_ISGID: u32 = libc::S_ISGID as _;
+    pub const S_ISUID: u32 = libc::S_ISUID as _;
+
+    /// The `st_mode` of a stat as u32: libc's mode_t is u32 on Linux but u16 on macOS.
+    #[must_use]
+    pub fn of(mode: libc::mode_t) -> u32 {
+        mode as _
+    }
+}
 
 /// The caller of a request (uid, gid, thread group id), as the kernel reports it.
 #[derive(Clone, Copy, Debug)]
@@ -24,7 +48,7 @@ pub struct Context {
 pub struct Entry {
     pub inode: u64,
     pub generation: u64,
-    pub attr: libc::stat64,
+    pub attr: stat64,
     pub attr_flags: u32,
     pub attr_timeout: Duration,
     pub entry_timeout: Duration,
@@ -147,15 +171,15 @@ pub trait FileSystem {
     fn setlkw(&self, ctx: Context, inode: u64, handle: u64, owner: u64, lock: LockRange, flags: u32) -> io::Result<()>;
     fn lookup(&self, ctx: Context, parent: u64, name: &CStr) -> io::Result<Entry>;
     fn forget(&self, ctx: Context, inode: u64, count: u64);
-    fn getattr(&self, ctx: Context, inode: u64, handle: Option<u64>) -> io::Result<(libc::stat64, Duration)>;
+    fn getattr(&self, ctx: Context, inode: u64, handle: Option<u64>) -> io::Result<(stat64, Duration)>;
     fn setattr(
         &self,
         ctx: Context,
         inode: u64,
-        attr: libc::stat64,
+        attr: stat64,
         handle: Option<u64>,
         valid: SetattrValid,
-    ) -> io::Result<(libc::stat64, Duration)>;
+    ) -> io::Result<(stat64, Duration)>;
     fn readlink(&self, ctx: Context, inode: u64) -> io::Result<Vec<u8>>;
     fn symlink(&self, ctx: Context, linkname: &CStr, parent: u64, name: &CStr, ext: Extensions) -> io::Result<Entry>;
     fn mkdir(
@@ -245,7 +269,7 @@ pub trait FileSystem {
         lock_owner: Option<u64>,
     ) -> io::Result<()>;
     fn access(&self, ctx: Context, inode: u64, mask: u32) -> io::Result<()>;
-    fn statfs(&self, ctx: Context, inode: u64) -> io::Result<libc::statvfs64>;
+    fn statfs(&self, ctx: Context, inode: u64) -> io::Result<statvfs64>;
     fn opendir(&self, ctx: Context, inode: u64, flags: u32) -> io::Result<(Option<u64>, OpenOptions)>;
     fn releasedir(&self, ctx: Context, inode: u64, flags: u32, handle: u64) -> io::Result<()>;
     fn readdir<F>(&self, ctx: Context, inode: u64, handle: u64, size: u32, offset: u64, add: F) -> io::Result<()>
