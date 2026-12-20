@@ -6,9 +6,16 @@
 //! Shutdown rules: an external unmount (`fusermount -u`, `bloom umount`) ends the request loops, a signal
 //! (SIGTERM / SIGINT) wakes them and unmounts; both end in an explicit final flush (`final_flush_all_devices()`); undelivered data = ONE loud line and exit status 75.
 //! A background mount also writes its messages to a log file next to its control socket (`ctl_log_path`): `bloom flush` / `bloom umount` quote its refusal lines.
+#[cfg(not(target_os = "macos"))]
 use crate::adapter_fuse::FuseFs;
+#[cfg(all(target_os = "macos", fuse_t))]
+use crate::fuset as macfuse;
+#[cfg(all(target_os = "macos", not(fuse_t)))]
+use crate::macfuse;
 use crate::{BatchCfg, Config, GrpcFs, Opt};
+#[cfg(not(target_os = "macos"))]
 use fuse_backend_rs::api::server::Server;
+#[cfg(not(target_os = "macos"))]
 use fuse_backend_rs::transport::{FuseSession, Writer};
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -110,6 +117,7 @@ extern "C" fn on_usr2(_: libc::c_int) {
 }
 
 /// is `mp` still a mount point in this mount namespace? (the end of the session after `umount` shows up as a channel error: normal, not worth a log line)
+#[cfg(not(target_os = "macos"))]
 fn still_mounted(mp: &std::path::Path) -> bool {
     let m = mp.to_string_lossy();
     std::fs::read_to_string("/proc/self/mountinfo")
@@ -244,6 +252,7 @@ fn ctl_flush_as(path: &Path, who: &str) -> i32 {
     }
 }
 /// the process at the other end of a connected Unix socket (the mount that listens on its control socket)
+#[cfg(target_os = "linux")]
 fn peer_pid(s: &UnixStream) -> Option<i32> {
     use std::os::unix::io::AsRawFd;
     let mut c: libc::ucred = unsafe { std::mem::zeroed() };
@@ -258,6 +267,40 @@ fn peer_pid(s: &UnixStream) -> Option<i32> {
         )
     };
     (r == 0 && c.pid > 0).then_some(c.pid)
+}
+/// macOS: SO_PEERCRED does not exist; LOCAL_PEERPID gives the pid of the peer.
+#[cfg(target_os = "macos")]
+fn peer_pid(s: &UnixStream) -> Option<i32> {
+    use std::os::unix::io::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    let r = unsafe {
+        libc::getsockopt(
+            s.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            &mut pid as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    (r == 0 && pid > 0).then_some(pid)
+}
+/// pipe2(O_CLOEXEC). macOS has no pipe2: pipe, then FD_CLOEXEC on both ends (same result, two more syscalls).
+#[cfg(target_os = "linux")]
+fn pipe_cloexec(fds: &mut [i32; 2]) -> i32 {
+    unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }
+}
+#[cfg(not(target_os = "linux"))]
+fn pipe_cloexec(fds: &mut [i32; 2]) -> i32 {
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return -1;
+    }
+    for &fd in fds.iter() {
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return -1;
+        }
+    }
+    0
 }
 /// a line of the mount's log that says something was not stored (a refusal, a failed batch, undelivered data at a flush or at exit)
 fn undelivered_line(l: &str) -> bool {
@@ -451,7 +494,7 @@ pub fn prepare(o: &MountOpts) -> Result<(String, bool), (i32, String)> {
 /// fork into the background; returns the pipe the child reports on (the parent never returns: it prints the child's error, if any, and exits with the child's code)
 fn daemonize() -> Result<i32, String> {
     let mut fds = [0i32; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+    if pipe_cloexec(&mut fds) != 0 {
         return Err("pipe failed".into());
     }
     match unsafe { libc::fork() } {
@@ -545,7 +588,7 @@ fn tee_start(log: &Path, header: &str) -> Result<Tee, String> {
     f.write_all(header.as_bytes())
         .map_err(|e| format!("{}: {e}", log.display()))?;
     let mut fds = [0i32; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+    if pipe_cloexec(&mut fds) != 0 {
         return Err(format!("pipe: {}", std::io::Error::last_os_error()));
     }
     let saved = unsafe { libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3) };
@@ -715,64 +758,84 @@ pub fn run(o: MountOpts) -> i32 {
         Ok(f) => Arc::new(f),
         Err(e) => return fail(1, format!("cannot connect to the server: {e}")),
     };
+    #[cfg(not(target_os = "macos"))]
     let server = Arc::new(Server::new(FuseFs::new(fs.clone())));
     let readonly = is_commit(&branch);
-    let mut session = match FuseSession::new(
-        &mp,
-        &format!(
-            "bloom:{}:{}",
-            o.volume,
-            if branch.is_empty() { "main" } else { &branch }
-        ),
-        "bloom",
-        readonly,
-    ) {
+    let fsname = format!(
+        "bloom:{}:{}",
+        o.volume,
+        if branch.is_empty() { "main" } else { &branch }
+    );
+    // macOS: libfuse serves the mount (FSKit has no /dev/fuse channel), see macfuse.rs
+    #[cfg(target_os = "macos")]
+    let session = match macfuse::Session::mount(&mp, &fsname, "bloom", readonly, o.allow_other, fs.clone()) {
+        Ok(s) => Arc::new(s),
+        Err(e) => return fail(1, format!("fuse session: {e}")),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut session = match FuseSession::new(&mp, &fsname, "bloom", readonly) {
         Ok(s) => s,
         Err(e) => return fail(1, format!("fuse session: {e}")),
     };
-    session.set_allow_other(o.allow_other);
-    // a personal mount (no allow_other): the kernel already limits the mount to the mounting user, so the user may do what the server allows (the server trusts the Caller);
-    // default_permissions would make the kernel refuse a non-root user every write in the root-owned volume root. With allow_other the kernel enforces the mode bits.
-    session.set_default_permissions(o.allow_other);
-    if let Some((u, g)) = o.test_owner {
-        session.set_owner_ids(u, g);
-    }
-    if let Err(e) = session.mount() {
-        return fail(
-            1,
-            format!("mount failed ({e}); is /dev/fuse available and fusermount3 installed (or run as root)?"),
-        );
+    #[cfg(not(target_os = "macos"))]
+    {
+        session.set_allow_other(o.allow_other);
+        // a personal mount (no allow_other): the kernel already limits the mount to the mounting user, so the user may do what the server allows (the server trusts the Caller);
+        // default_permissions would make the kernel refuse a non-root user every write in the root-owned volume root. With allow_other the kernel enforces the mode bits.
+        session.set_default_permissions(o.allow_other);
+        if let Some((u, g)) = o.test_owner {
+            session.set_owner_ids(u, g);
+        }
+        if let Err(e) = session.mount() {
+            return fail(
+                1,
+                format!("mount failed ({e}); is /dev/fuse available and fusermount3 installed (or run as root)?"),
+            );
+        }
     }
     let mut workers = vec![];
-    for _ in 0..o.workers {
-        let mut ch = match session.new_channel() {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = session.umount();
-                return fail(1, format!("channel: {e}"));
-            }
-        };
-        let srv = server.clone();
-        let wmp = mp.clone();
+    #[cfg(target_os = "macos")]
+    {
+        // one thread runs libfuse's loop until the mount ends (umount, or the signal path below)
+        let s = session.clone();
         workers.push(std::thread::spawn(move || {
-            loop {
-                match ch.get_request() {
-                    Ok(Some((r, w))) => {
-                        if let Err(e) = srv.handle_message(r, Writer::FuseDev(w), None, None) {
-                            eprintln!("bloom mount: request error: {e:?}");
-                        }
-                    }
-                    Ok(None) => break,
-                    // an 'epoll error' / ENODEV after the mount was removed (`umount`, `fusermount -u`, a signal) is the normal end of the session; anything else is reported
-                    Err(e) => {
-                        if !(SIG.load(Ordering::SeqCst) || !still_mounted(&wmp)) {
-                            eprintln!("bloom mount: channel closed: {e}");
-                        }
-                        break;
-                    }
-                }
+            if let Err(e) = s.run(o.workers as u32) {
+                eprintln!("bloom mount: {e}");
             }
         }));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        for _ in 0..o.workers {
+            let mut ch = match session.new_channel() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = session.umount();
+                    return fail(1, format!("channel: {e}"));
+                }
+            };
+            let srv = server.clone();
+            let wmp = mp.clone();
+            workers.push(std::thread::spawn(move || {
+                loop {
+                    match ch.get_request() {
+                        Ok(Some((r, w))) => {
+                            if let Err(e) = srv.handle_message(r, Writer::FuseDev(w), None, None) {
+                                eprintln!("bloom mount: request error: {e:?}");
+                            }
+                        }
+                        Ok(None) => break,
+                        // an 'epoll error' / ENODEV after the mount was removed (`umount`, `fusermount -u`, a signal) is the normal end of the session; anything else is reported
+                        Err(e) => {
+                            if !(SIG.load(Ordering::SeqCst) || !still_mounted(&wmp)) {
+                                eprintln!("bloom mount: channel closed: {e}");
+                            }
+                            break;
+                        }
+                    }
+                }
+            }));
+        }
     }
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
@@ -870,7 +933,10 @@ pub fn run(o: MountOpts) -> i32 {
         eprintln!("bloom mount: signal received: flushing, then unmounting");
         // data first: everything buffered goes to the server while the mount still answers; then the mount goes away
         let _ = crate::flush_all_devices();
+        // macOS: the session's wake and umount return ()
+        #[allow(clippy::let_unit_value)]
         let _ = session.wake();
+        #[allow(clippy::let_unit_value)]
         let _ = session.umount();
     }
     for w in workers {

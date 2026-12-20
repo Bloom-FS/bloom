@@ -2,6 +2,8 @@
 //! "Overlay" in these tests: the mount's in-memory view of queued Batch operations (names, tombstones, attributes) that the server has not acknowledged yet.
 //! Run: cargo test --release -p bloom-fs --test batch -- --test-threads=4
 // test code: clippy.toml's allow-unwrap-in-tests only covers #[test] fns and cfg(test) modules
+// the batch tests drive the Linux fuse ABI (fuse-backend-rs Rename2In, F_SETPIPE_SZ, stat64): they run on Linux (CI)
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

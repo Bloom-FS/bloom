@@ -1837,7 +1837,10 @@ impl Core {
     pub(crate) fn out_attr(&self, who: &'static str, a: &mut pb::Attr) {
         let before = a.size;
         self.out_attr_inner(who, a);
-        if crate::rpc_trace_on() && a.mode & libc::S_IFMT == libc::S_IFREG && (a.size == 0 || a.size != before) {
+        if crate::rpc_trace_on()
+            && a.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFREG
+            && (a.size == 0 || a.size != before)
+        {
             let (op, d) = crate::cur_desc();
             crate::tr_line(&format!(
                 "ATTR who={who} ino={} size={} was={before} ctime={} last_tr={}-{} op={op} {d}",
@@ -1850,7 +1853,7 @@ impl Core {
         }
     }
     fn out_attr_inner(&self, who: &'static str, a: &mut pb::Attr) {
-        if !self.blk_cfg_on() || a.mode & libc::S_IFMT != libc::S_IFREG {
+        if !self.blk_cfg_on() || a.mode & crate::fsapi::mode_bits::S_IFMT != crate::fsapi::mode_bits::S_IFREG {
             return;
         }
         if let Some(sz) = self.stream_known_size(a.ino) {
@@ -1947,14 +1950,17 @@ impl Core {
             .insert(ino, std::time::Instant::now()); // "this mount wrote it"
         let mut a = pb::Attr {
             ino,
-            mode: libc::S_IFREG | 0o644,
+            mode: crate::fsapi::mode_bits::S_IFREG | 0o644,
             size: 0,
             ..Default::default()
         };
         self.out_attr("test", &mut a);
     }
     pub(crate) fn blk_fix_attr(&self, a: &mut pb::Attr) {
-        if !self.blk_cfg_on() || a.mode & libc::S_IFMT != libc::S_IFREG || self.stream.blk.staged(a.ino) == 0 {
+        if !self.blk_cfg_on()
+            || a.mode & crate::fsapi::mode_bits::S_IFMT != crate::fsapi::mode_bits::S_IFREG
+            || self.stream.blk.staged(a.ino) == 0
+        {
             return;
         }
         if let Some(ws) = self.stream.blk.wsize.lock().unpoison().get(&a.ino).copied() {

@@ -406,7 +406,7 @@ pub(crate) struct Patch {
 impl Patch {
     fn apply(&self, a: &mut pb::Attr) {
         if let Some(m) = self.mode {
-            a.mode = (a.mode & libc::S_IFMT) | (m & 0o7777);
+            a.mode = (a.mode & crate::fsapi::mode_bits::S_IFMT) | (m & 0o7777);
         }
         if let Some(v) = self.uid {
             a.uid = v;
@@ -433,7 +433,11 @@ impl Patch {
             a.ctime_ns = v;
         }
         if self.nlink_d != 0 {
-            let floor = if a.mode & libc::S_IFMT == libc::S_IFDIR { 2 } else { 0 };
+            let floor = if a.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFDIR {
+                2
+            } else {
+                0
+            };
             a.nlink = (a.nlink as i64 + self.nlink_d as i64).max(floor) as u32;
         }
     }
@@ -689,9 +693,9 @@ fn lost_node(ino: u64) -> io::Error {
     io::Error::from_raw_os_error(libc::EIO)
 }
 fn dt_of(mode: u32) -> u32 {
-    match mode & libc::S_IFMT {
-        libc::S_IFDIR => libc::DT_DIR as u32,
-        libc::S_IFLNK => libc::DT_LNK as u32,
+    match mode & crate::fsapi::mode_bits::S_IFMT {
+        crate::fsapi::mode_bits::S_IFDIR => libc::DT_DIR as u32,
+        crate::fsapi::mode_bits::S_IFLNK => libc::DT_LNK as u32,
         _ => libc::DT_REG as u32,
     }
 }
@@ -804,14 +808,20 @@ impl BState {
     /// Debug (BLOOM_AUDIT=1): every attribute we hand to the kernel; report a changed file type or a shrinking size.
     fn audit(&mut self, a: &pb::Attr, src: &'static str) {
         if let Some(m) = self.audit.as_mut() {
-            let t = a.mode & libc::S_IFMT;
-            if ![libc::S_IFREG, libc::S_IFDIR, libc::S_IFLNK].contains(&t) {
+            let t = a.mode & crate::fsapi::mode_bits::S_IFMT;
+            if ![
+                crate::fsapi::mode_bits::S_IFREG,
+                crate::fsapi::mode_bits::S_IFDIR,
+                crate::fsapi::mode_bits::S_IFLNK,
+            ]
+            .contains(&t)
+            {
                 eprintln!("AUDIT invalid-type ino={} mode={:o} via {src}", a.ino, a.mode);
             }
             if let Some((ot, os, osrc)) = m.insert(a.ino, (t, a.size, src)) {
                 if ot != t {
                     eprintln!("AUDIT type-change ino={} {:o} ({osrc}) -> {:o} ({src})", a.ino, ot, t);
-                } else if a.size < os && t == libc::S_IFREG {
+                } else if a.size < os && t == crate::fsapi::mode_bits::S_IFREG {
                     eprintln!("AUDIT size-shrink ino={} {os} ({osrc}) -> {} ({src})", a.ino, a.size);
                 }
             }
@@ -1642,8 +1652,8 @@ impl Core {
             return Err(eio(libc::ENOENT));
         }
         let now = Core::now_ns();
-        let is_dir = mode & libc::S_IFMT == libc::S_IFDIR;
-        let is_reg = mode & libc::S_IFMT == libc::S_IFREG;
+        let is_dir = mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFDIR;
+        let is_reg = mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFREG;
         let attr = pb::Attr {
             ino,
             mode,
@@ -1962,7 +1972,9 @@ impl Core {
                     Some(ino)
                         if g.is_open(ino)
                             && nl <= 1
-                            && g.attr_of(ino).is_none_or(|a| a.mode & libc::S_IFMT == libc::S_IFREG) =>
+                            && g.attr_of(ino).is_none_or(|a| {
+                                a.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFREG
+                            }) =>
                     {
                         self.stream.blk.note_unlinked(ino);
                         g.orphan(parent, name, ino)
@@ -2041,7 +2053,9 @@ impl Core {
                     if !dir
                         && g.is_open(ino)
                         && g.attr_of(ino).map_or(1, |a| a.nlink) <= 1
-                        && g.attr_of(ino).is_none_or(|a| a.mode & libc::S_IFMT == libc::S_IFREG)
+                        && g.attr_of(ino).is_none_or(|a| {
+                            a.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFREG
+                        })
                     {
                         g.orphan(parent, name, ino);
                         self.stream.blk.note_unlinked(ino);
@@ -2091,7 +2105,7 @@ impl Core {
         let ok_src =
             g.nodes.get(&ino).is_some_and(|n| n.local && !n.dead && !n.is_dir) && !g.orphans.contains_key(&ino);
         let a0 = match g.attr_of(ino) {
-            Some(a) if ok_src && a.mode & libc::S_IFMT == libc::S_IFREG => a,
+            Some(a) if ok_src && a.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFREG => a,
             _ => return Ok(None),
         };
         let key = (np, nn.to_string());
@@ -2364,7 +2378,7 @@ impl Core {
                         a.ino,
                         OvNode {
                             base: Some(a),
-                            is_dir: a.mode & libc::S_IFMT == libc::S_IFDIR,
+                            is_dir: a.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFDIR,
                             ..Default::default()
                         },
                     );
@@ -2518,7 +2532,7 @@ impl Core {
                     ino,
                     OvNode {
                         base: Some(*a),
-                        is_dir: a.mode & libc::S_IFMT == libc::S_IFDIR,
+                        is_dir: a.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFDIR,
                         ..Default::default()
                     },
                 );
@@ -2728,11 +2742,11 @@ impl Core {
             .nodes
             .get(&dino)
             .and_then(|n| n.base.as_ref())
-            .map(|a| a.mode & libc::S_IFMT == libc::S_IFDIR);
+            .map(|a| a.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFDIR);
         let src_dir = src_known
             .and_then(|i| g.nodes.get(&i))
             .and_then(|n| n.base.as_ref())
-            .map(|a| a.mode & libc::S_IFMT == libc::S_IFDIR);
+            .map(|a| a.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFDIR);
         drop(g);
         // (is_dir, nlink > 1) of a name: from what we know, else one lookup
         let probe = |known: Option<bool>, parent: u64, name: &str| -> io::Result<(bool, bool)> {
@@ -2747,7 +2761,10 @@ impl Core {
             }) {
                 Ok(e) => {
                     let a = e.attr.unwrap_or_default();
-                    Ok((known.unwrap_or(a.mode & libc::S_IFMT == libc::S_IFDIR), a.nlink > 1))
+                    Ok((
+                        known.unwrap_or(a.mode & crate::fsapi::mode_bits::S_IFMT == crate::fsapi::mode_bits::S_IFDIR),
+                        a.nlink > 1,
+                    ))
                 }
                 Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok((false, false)),
                 Err(e) => Err(e),
@@ -2853,7 +2870,7 @@ impl Core {
             .unpoison()
             .get(&ino)
             .and_then(|n| n.attr.as_ref().map(|(a, _)| (a.nlink, a.mode)))
-            .is_some_and(|(nl, m)| nl > 1 || m & libc::S_IFMT != libc::S_IFREG)
+            .is_some_and(|(nl, m)| nl > 1 || m & crate::fsapi::mode_bits::S_IFMT != crate::fsapi::mode_bits::S_IFREG)
         {
             return Ok(false);
         }
